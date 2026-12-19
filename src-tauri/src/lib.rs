@@ -613,7 +613,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let dir = app.path().app_config_dir()?;
+            // ARZ_LAUNCHER_CONFIG — отдельная папка настроек для проверки, чтобы не трогать настройки игрока.
+            let dir = match std::env::var_os("ARZ_LAUNCHER_CONFIG") { Some(d) => std::path::PathBuf::from(d), None => app.path().app_config_dir()? };
             self_update::cleanup();
             let st = SettingsState::load(dir.join("settings.json"));
             if has_arg("--mini") || has_arg("--full") {

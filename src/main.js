@@ -396,7 +396,7 @@ async function doLaunch(st) {
     if (state.settings.opts.check_base) {
       setStatus(st, 'Проверяю базовые файлы…');
       const r = await invoke('check_files', { onlyBase: true });
-      if (r.changed.length && !confirm(`Изменено базовых файлов: ${r.changed.length} (${r.changed.slice(0, 5).map((c) => c.path).join(', ')}). Всё равно запустить?`)) {
+      if (r.changed.length && !await ask(`Изменено базовых файлов: ${r.changed.length} (${r.changed.slice(0, 5).map((c) => c.path).join(', ')}). Всё равно запустить?`, 'Запустить')) {
         setStatus(st, 'Запуск отменён. Скачайте файлы во вкладке «Файлы игры».', 'err');
         return false;
       }
@@ -551,9 +551,13 @@ function accForm(x) {
 
 $('#acc-save').addEventListener('click', async () => {
   const account = { id: $('#acc-id').value, nick: $('#acc-nick').value.trim(), server: +$('#acc-server').value || 1, note: $('#acc-note').value.trim(), has_password: false };
+  const active = currentAccount(); // до сохранения: после правки ник может уже не совпасть
   try {
     state.settings = await invoke('account_save', { account, password: $('#acc-pass').value || null });
     renderAccounts(); accForm(null);
+    // правили выбранный аккаунт — над кнопкой «Играть» сразу новый ник и сервер; ник был пуст — подставляем новый
+    if (account.id && active && active.id === account.id) pickAccount(state.settings.accounts.find((a) => a.id === account.id));
+    else if (!account.id && !currentNick()) pickAccount(state.settings.accounts[state.settings.accounts.length - 1]);
     setStatus($('#acc-status'), 'Аккаунт сохранён. Выбирайте его в списке слева или кнопкой со стрелкой у ника.' + (account.id ? '' : ' Если персонажа ещё нет — нажмите «Играть» и пройдите регистрацию в игре.'), 'ok');
   } catch (e) { setStatus($('#acc-status'), String(e), 'err'); }
 });
@@ -565,8 +569,11 @@ $('#acc-list').addEventListener('click', async (e) => {
   let i;
   if ((i = id('acc-edit'))) accForm(acc(i));
   else if ((i = id('acc-del'))) {
-    if (!confirm('Удалить аккаунт и его сохранённый пароль?')) return;
+    if (!await ask('Удалить аккаунт и его сохранённый пароль?', 'Удалить')) return;
+    const active = currentAccount();
     state.settings = await invoke('account_delete', { id: i }); renderAccounts();
+    if ($('#acc-id').value === i) accForm(null); // удалили тот, что открыт в форме
+    if (active && active.id === i) pickAccount(state.settings.accounts[0] || { nick: '' }); // удалили выбранный — берём следующий или чистим ник
   } else if ((i = id('acc-pass'))) {
     const p = await invoke('account_password', { id: i });
     if (p) { await navigator.clipboard.writeText(p); setStatus($('#acc-status'), 'Пароль скопирован. Вставьте его в игре (Ctrl+V).', 'ok'); }
@@ -600,6 +607,9 @@ function applyBuilds(s) {
 function renderBuilds() {
   const l = state.settings.builds || [], act = activeBuild();
   $('#build-name').textContent = act ? act.name : (l.length ? 'не выбрана' : 'добавьте папку с игрой');
+  $('#mini-build-name').textContent = act ? act.name : (l.length ? 'не выбрана' : 'нет сборок');
+  $('#mini-builds').innerHTML = l.length ? l.map((b) => `<li data-mini-b="${esc(b.id)}" class="${act && act.id === b.id ? 'on' : ''}" title="${esc(b.dir)}"><b>${esc(b.name)}</b></li>`).join('')
+    : '<li data-mini-b=""><b>Добавить сборку</b></li>';
   $('#build-list').innerHTML = l.length ? l.map((b) => `
     <li class="acc">
       ${buildIc(b)}
@@ -685,7 +695,7 @@ $('#build-list').addEventListener('click', async (e) => {
   else if ((i = get('fork'))) buildForm(state.settings.builds.find((b) => b.id === i), true);
   else if ((i = get('edit'))) buildForm(state.settings.builds.find((b) => b.id === i));
   else if ((i = get('del'))) {
-    if (!confirm('Убрать сборку из списка? Файлы игры останутся на диске.')) return;
+    if (!await ask('Убрать сборку из списка? Файлы игры останутся на диске.', 'Убрать')) return;
     applyBuilds(await invoke('build_delete', { id: i }));
   }
 });
@@ -747,7 +757,7 @@ $('#all-check').addEventListener('click', async () => {
 $('#all-dl').addEventListener('click', async () => {
   const need = Object.entries(allScan).filter(([, r]) => r.changed.length);
   if (!need.length) return;
-  if (!confirm('Скачать изменённые файлы во все сборки?\n\nФайлы игры, которые вы заменили модами, вернутся к оригиналу. Скрипты и настройки moonloader не трогаются.')) return;
+  if (!await ask('Скачать изменённые файлы во все сборки?\n\nФайлы игры, которые вы заменили модами, вернутся к оригиналу. Скрипты и настройки moonloader не трогаются.', 'Скачать')) return;
   $('#all-dl').disabled = true; $('#all-check').disabled = true;
   setStatus($('#all-status'), 'Скачиваю во все сборки сразу…');
   let fail = 0;
@@ -819,7 +829,7 @@ function scriptUpdate(li) {
     try {
       const files = await invoke('script_package', { path: f[0].path });
       const list = files.slice(0, 12).join(', ') + (files.length > 12 ? ` и ещё ${files.length - 12}` : '');
-      if (!confirm(`Установить «${f[0].name}» в сборку?\n\nВ папку moonloader попадут: ${list}\n\nСтарая версия сохранится в moonloader\\arz-wiki-backup. Настройки скрипта не тронем.`)) return;
+      if (!await ask(`Установить «${f[0].name}» в сборку?\n\nВ папку moonloader попадут: ${list}\n\nСтарая версия сохранится в moonloader\\arz-wiki-backup. Настройки скрипта не тронем.`, 'Установить')) return;
       const r = await invoke('script_install', { dir, file, path: f[0].path });
       toast('scrupd', 'ok', `${file} обновлён`, `Файлов поставлено: ${r.files.length}. Старая версия лежит в moonloader\\arz-wiki-backup.`);
       checkScripts(false);
@@ -873,14 +883,27 @@ async function loadShots() {
 }
 $('#shots-more').addEventListener('click', moreShots);
 $('#shots').addEventListener('click', (e) => { const p = e.target.closest('[data-shot]')?.dataset.shot; if (p) invoke('show_shot', { path: p }).catch((err) => toast('shot', 'err', 'Не удалось открыть', String(err))); });
-document.querySelector('.tab[data-tab="tools"]').addEventListener('click', () => { loadShots(); });
+document.querySelector('.tab[data-tab="gallery"]').addEventListener('click', () => { loadShots(); });
+$('#shots-reload').addEventListener('click', () => { loadShots(); });
 
 // ---------- что нового ----------
 const CHANGELOG = [
+  ['0.5.1', ['Лаунчер снова спрашивает перед удалением аккаунта или сборки, скачиванием файлов во все сборки и закрытием игры.', 'В мини-режиме можно выбрать сборку.', 'Изменили или удалили выбранный аккаунт — ник и сервер над кнопкой «Играть» меняются сразу.', 'Скриншоты из игры переехали в отдельную вкладку «Галерея».', 'Главный экран без большого баннера Telegram: чат открывается кнопкой в шапке.', 'Иконка Telegram в шапке вместо текстового символа.']],
   ['0.5.0', ['Раздел «Инструменты»: калькуляторы и таблицы arz-wiki.com, проверка «Игра не запускается?» и галерея скриншотов.', 'Форк сборки: копия папки игры одной кнопкой.', 'Скрипты: кнопка «Обновить» ставит скачанную версию сама, выключатель отключает скрипт без удаления.', 'Уведомление Windows о x2 и x4 PayDay на выбранном сервере (в настройках, изначально выключено).', 'Окно «Что нового» и история версий.']],
   ['0.4.0', ['Сборки: несколько папок с игрой и переключение над кнопкой «Играть».', 'Обновление всех сборок одной кнопкой.', 'Проверка версий скриптов по каталогу arz-wiki.com.', 'Напоминание Windows за 5 минут до PayDay.', 'Адрес ссылки в углу при наведении, блок для баннера.']],
   ['0.3.0', ['Цвета и логотип arz-wiki.com, новая иконка.', 'Логотипы серверов и отметки акций x2/x4 PayDay и доната.', 'Заметка к аккаунту на главном экране.', 'Автообновление лаунчера с проверкой подписи.']],
 ];
+// Вопрос «да или нет» своим окном: системный confirm() в Tauri без разрешения ничего не показывает и считается согласием
+let askDone = null;
+function ask(text, yes = 'Да') {
+  if (askDone) askDone(false);
+  $('#ask-text').textContent = text; $('#ask-yes').textContent = yes; $('#ask').hidden = false; $('#ask-no').focus();
+  return new Promise((r) => { askDone = (v) => { askDone = null; $('#ask').hidden = true; r(v); }; });
+}
+$('#ask-yes').addEventListener('click', () => askDone && askDone(true));
+$('#ask-no').addEventListener('click', () => askDone && askDone(false));
+$('#ask').addEventListener('click', (e) => { if (e.target.id === 'ask' && askDone) askDone(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && askDone) askDone(false); });
 function modal(title, html) { $('#modal-title').textContent = title; $('#modal-body').innerHTML = html; $('#modal').hidden = false; }
 $('#modal-x').addEventListener('click', () => { $('#modal').hidden = true; });
 $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') $('#modal').hidden = true; });
@@ -1037,7 +1060,16 @@ function renderMini() {
   $('#mini-list').innerHTML = state.servers.map((s) => `<li data-mini-n="${s.number}" class="${x && x.number === s.number ? 'on' : ''}">
     <span>${s.number}</span><b>${esc(s.name)}</b><em>${s.online}</em></li>`).join('');
 }
-$('#mini-srv-btn').addEventListener('click', () => { $('#mini-list').hidden = !$('#mini-list').hidden; });
+$('#mini-srv-btn').addEventListener('click', () => { $('#mini-list').hidden = !$('#mini-list').hidden; $('#mini-builds').hidden = true; });
+$('#mini-build-btn').addEventListener('click', () => { $('#mini-builds').hidden = !$('#mini-builds').hidden; $('#mini-list').hidden = true; });
+$('#mini-builds').addEventListener('click', async (e) => {
+  const li = e.target.closest('[data-mini-b]');
+  if (!li) return;
+  $('#mini-builds').hidden = true;
+  if (!li.dataset.miniB) { $('#mini [data-mode="full"]').click(); document.querySelector('.tab[data-tab="files"]').click(); return; }
+  try { applyBuilds(await invoke('build_use', { id: li.dataset.miniB })); setStatus($('#mini-status'), `Выбрана сборка «${activeBuild()?.name || ''}»`); }
+  catch (err) { setStatus($('#mini-status'), String(err), 'err'); }
+});
 $('#mini-list').addEventListener('click', (e) => {
   const li = e.target.closest('[data-mini-n]');
   if (!li) return;
@@ -1046,7 +1078,7 @@ $('#mini-list').addEventListener('click', (e) => {
   $('#mini-list').hidden = true;
   renderMini(); renderServers(); renderSelected();
 });
-document.addEventListener('click', (e) => { if (!e.target.closest('#mini-select')) $('#mini-list').hidden = true; });
+document.addEventListener('click', (e) => { if (!e.target.closest('#mini-select')) $('#mini-list').hidden = true; if (!e.target.closest('#mini-bsel')) $('#mini-builds').hidden = true; });
 $('#mini-nick').addEventListener('input', (e) => { $('#nick').value = e.target.value; state.settings.nick = e.target.value.trim(); saveSettings(); });
 
 $('#mini-start').addEventListener('click', async () => {
@@ -1066,7 +1098,7 @@ async function refreshKill() {
 async function killGame(st) {
   const cnt = await invoke('game_count');
   if (!cnt) { setStatus(st, 'Игра не запущена'); return; }
-  if (!confirm(cnt > 1 ? `Запущено копий игры: ${cnt}. Закрыть все?` : 'Принудительно закрыть игру? Несохранённое в игре пропадёт.')) return;
+  if (!await ask(cnt > 1 ? `Запущено копий игры: ${cnt}. Закрыть все?` : 'Принудительно закрыть игру? Несохранённое в игре пропадёт.', 'Закрыть игру')) return;
   const n = await invoke('game_kill');
   setStatus(st, n ? `Закрыто процессов gta_sa.exe: ${n}` : 'Игра не запущена');
   setTimeout(refreshKill, 800);
@@ -1229,7 +1261,8 @@ function drawHistory(servers) {
   if (tab === 'settings') drawer(true);
   else if (tab === 'whatsnew') whatsNew(false, '0.5.0');
   else if (tab === 'fork') { document.querySelector('.tab[data-tab="files"]').click(); document.querySelector('[data-b-fork]')?.click(); }
-  else if (tab === 'diag') { document.querySelector('.tab[data-tab="tools"]').click(); $('#diag-run').click(); setTimeout(() => $('#shots-status').scrollIntoView({ block: 'end' }), 2500); }
+  else if (tab === 'diag') { document.querySelector('.tab[data-tab="tools"]').click(); $('#diag-run').click(); setTimeout(() => $('#diag-status').scrollIntoView({ block: 'end' }), 2500); }
+  else if (tab === 'minibuild') $('#mini-build-btn').click();
   else if (tab === 'accpop') $('#acc-open').click();
   else if (tab === 'buildpop') $('#build-open').click();
   else if (tab === 'hover') setTimeout(() => document.querySelector('#home-news [data-url]')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })), 5000);

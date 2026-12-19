@@ -4,7 +4,8 @@
     {
       "title": "Чат ARZ WIKI в Telegram",
       "text": "Вопросы по игре, скрипты и общение игроков Arizona RP",
-      "url": "https://t.me/arizona_wiki_chat"
+      "url": "https://t.me/arizona_wiki_chat",
+      "off": true
     }
   ]
 }
