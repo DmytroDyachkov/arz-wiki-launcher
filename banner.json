@@ -1,0 +1,10 @@
+{
+  "_help": "Баннеры в правой панели лаунчера. image — картинка 600x220 (https), url — куда ведёт (https), title/text — если картинки нет, ad: true — пометка «реклама», off: true — выключить. Несколько баннеров сменяются раз в 20 секунд.",
+  "items": [
+    {
+      "title": "Чат ARZ WIKI в Telegram",
+      "text": "Вопросы по игре, скрипты и общение игроков Arizona RP",
+      "url": "https://t.me/arizona_wiki_chat"
+    }
+  ]
+}

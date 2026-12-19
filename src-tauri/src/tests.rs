@@ -1,5 +1,5 @@
 //! Проверки на реальных данных. Запуск: cargo test --release -- --nocapture --test-threads=1
-use crate::{credentials, launch, self_update, servers, settings::Settings, updater};
+use crate::{credentials, launch, news, scripts, self_update, servers, settings::Settings, updater};
 use std::path::PathBuf;
 
 fn client() -> reqwest::Client {
@@ -168,4 +168,59 @@ async fn site_feed_live() {
     println!("статей {}, скриптов {}, ошибка «{}»; {:?}", f.news.len(), f.scripts.len(), f.error, f.scripts.first().map(|s| (&s.title, &s.version, &s.date, &s.image)));
     assert!(f.news.len() > 5 && f.news.iter().take(5).all(|n| !n.image.is_empty() && !n.date.is_empty()));
     assert!(f.scripts.len() > 5);
+}
+
+#[test]
+fn scripts_match() {
+    assert_eq!(scripts::call_arg("script_name('Item Dump')\nscript_version_number(8)\nscript_version \"1.1.1\"", "script_version"), "1.1.1");
+    assert_eq!(scripts::call_arg("script_name(\"Mimgui Scoreboard [by MTG MODS]\")", "script_name"), "Mimgui Scoreboard [by MTG MODS]");
+    assert_eq!(scripts::ver_in("MapIcons2.1"), "2.1");
+    assert_eq!(scripts::ver_in("Chat-Calculator v3"), "3");
+    assert_eq!(scripts::ver_in("GTA 6 map"), "");
+    assert_eq!(scripts::norm("[ARZ] CEF HUD Editor v2.0"), "cefhudeditor");
+    assert_eq!(scripts::newer("1.3", "1.2.0"), Some(true));
+    assert_eq!(scripts::newer("1.2", "1.2.0"), Some(false));
+    assert_eq!(scripts::newer("", "1.0"), None);
+    let item = |t: &str, v: &str| news::Item { title: t.into(), version: v.into(), url: "https://arz-wiki.com/x/".into(), ..Default::default() };
+    let cat = vec![item("Звонки из таба в 1 клик — Mimgui ScoreBoard", "1.3"), item("SA 3D Map v1.0 — объёмная карта штата", ""), item("Item Dump — выгрузка предметов", "1.0")];
+    let local = vec![
+        scripts::LocalScript { file: "Mimgui_ScoreBoard.lua".into(), name: "Mimgui Scoreboard [by MTG MODS]".into(), version: "1.2.0".into() },
+        scripts::LocalScript { file: "[ARZ-Wiki] Item Dump.lua".into(), name: "Item Dump".into(), version: "1.0".into() },
+        scripts::LocalScript { file: "sa3dmap.luac".into(), name: String::new(), version: String::new() },
+        scripts::LocalScript { file: "kazik.lua".into(), name: "kazik.lua".into(), version: "0.0.1".into() },
+    ];
+    let r = scripts::compare(&local, &cat);
+    let st = |f: &str| r.iter().find(|x| x.file == f).unwrap().status.clone();
+    assert_eq!(st("Mimgui_ScoreBoard.lua"), "update");
+    assert_eq!(st("[ARZ-Wiki] Item Dump.lua"), "ok");
+    assert_eq!(st("sa3dmap.luac"), "noversion");
+    assert_eq!(st("kazik.lua"), "nosite");
+    assert_eq!(r[0].status, "update");
+}
+
+#[test]
+fn banners_parse() {
+    let v = serde_json::json!({"items": [
+        {"image": "https://arz-wiki.com/a.webp", "url": "https://t.me/arizona_wiki_chat"},
+        {"title": "Без картинки", "url": "https://arz-wiki.com/"},
+        {"image": "http://plain.example/a.png", "url": "http://plain.example/"},
+        {"title": "Выключен", "url": "https://arz-wiki.com/", "off": true}
+    ]});
+    let b = news::parse_banners(&v);
+    assert_eq!(b.len(), 2);
+    assert!(b.iter().all(|x| x.url.starts_with("https://")));
+}
+
+#[tokio::test]
+async fn scripts_catalog_live() {
+    let c = news::scripts_catalog(&client()).await.unwrap();
+    let with_ver = c.iter().filter(|x| !x.version.is_empty() || !scripts::ver_in(&x.title).is_empty()).count();
+    println!("в каталоге {} скриптов, с версией {}", c.len(), with_ver);
+    assert!(c.len() > 100);
+    if let Ok(dir) = std::env::var("ARZ_TEST_GAME_DIR") {
+        let l = scripts::scan_local(&PathBuf::from(dir)).unwrap();
+        for s in scripts::compare(&l, &c).iter().filter(|s| s.status != "nosite") {
+            println!("{:9} {:38} у вас {:10} на сайте {:8} {}", s.status, s.file, s.local, s.site, s.title);
+        }
+    }
 }

@@ -538,3 +538,82 @@ body.mode-mini .toasts { right: 16px; bottom: 14px; width: 330px; }
 .acc .acc-info { flex: 1 1 calc(100% - 60px); }
 .acc .acc-note { order: 1; margin: 0; }
 .acc > button { order: 2; }
+
+/* ================= v0.4: сборки, баннер, полоска обновлений ================= */
+/* Логотипы серверов круглые — и рамка круглая */
+.srv-ic, .srv-ic.big, .srv-ic.sm { border-radius: 50%; }
+.srv-ic.build-ic { background: var(--green-bg); }
+.srv-ic.build-ic i { color: var(--green-2); font-size: 14px; }
+
+.build-card { width: 100%; padding: 9px 14px; gap: 9px; cursor: pointer; color: var(--text); text-align: left; font: inherit; }
+.build-card:hover, .build-card.open-pop { border-color: var(--green-2); }
+.build-card svg { width: 17px; height: 17px; flex: none; fill: none; stroke: var(--green-2); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.build-card svg:last-child { stroke: var(--muted); transition: transform .2s var(--ease); }
+.build-card.open-pop svg:last-child { transform: rotate(180deg); }
+.build-card .plbl { margin: 0; }
+.build-card b { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pop-acc small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+#page-files > .card { margin-top: 14px; }
+
+.all-list { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.all-list:empty { display: none; }
+.all-list li { display: flex; align-items: center; gap: 12px; }
+.all-list b { font-size: 14px; margin-right: 10px; }
+.all-st { font-size: 12.5px; color: var(--text-2); }
+.all-st.ok { color: var(--green-2); } .all-st.err { color: var(--red); } .all-st.warn { color: var(--yellow); }
+.all-list .progress { margin-top: 6px; height: 4px; }
+
+.scr-build { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.scr-head { display: flex; align-items: center; gap: 10px; }
+.scr-head b { font-size: 14px; }
+.scr-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.scr-list li { display: flex; align-items: center; gap: 12px; padding: 7px 10px; border-radius: 8px; font-size: 12.5px; cursor: pointer; }
+.scr-list li:hover { background: var(--card-2); }
+.scr-name { flex: 1; min-width: 0; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-ver { width: 118px; flex: none; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scr-tag { width: 104px; flex: none; text-align: center; font-size: 11px; font-weight: 800; border-radius: 6px; padding: 2px 0; background: var(--card-3, #242a35); color: var(--text-2); }
+.scr-list li.upd .scr-tag { background: var(--acc); color: #1b1003; }
+.scr-list li.ok .scr-tag { background: var(--green); color: #fff; }
+.scr-off { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.scr-off summary { cursor: pointer; }
+.scr-off p { margin: 6px 0 0; line-height: 1.6; overflow-wrap: anywhere; }
+
+/* Рекламный баннер в правой панели. Картинка 600×220, обрезается по краям */
+.ad { position: relative; flex: 1 1 0; max-height: 110px; min-height: 0; padding: 0; border: 1px solid rgba(255, 255, 255, .08); border-radius: var(--radius); overflow: hidden; background: var(--blue); color: #fff; text-align: left; font: inherit; cursor: pointer; display: flex; align-items: center; transition: border-color .2s; }
+.ad[hidden] { display: none; }
+.ad.tiny { visibility: hidden; }
+.ad:hover { border-color: var(--blue-2); }
+.ad img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.ad-text { position: relative; padding: 10px 14px; display: none; flex-direction: column; gap: 3px; }
+.ad.text .ad-text, .ad:not(:has(img)) .ad-text { display: flex; }
+.ad-text b { font-size: 14.5px; line-height: 1.25; }
+.ad-text span { font-size: 12px; opacity: .9; line-height: 1.35; }
+.ad-mark { position: absolute; right: 6px; top: 6px; font-style: normal; font-size: 10px; padding: 1px 6px; border-radius: 5px; background: rgba(0, 0, 0, .55); color: #ddd; }
+.online-card { margin-top: 0; }
+.play .ad[hidden] + .online-card, .play .ad.tiny + .online-card { margin-top: auto; }
+
+/* Полоска внизу окна */
+.foot { display: flex; align-items: center; gap: 10px; height: 30px; flex: none; padding: 0 16px 0 22px; font-size: 11.5px; color: var(--muted); border-top: 1px solid var(--line); background: rgba(13, 15, 19, .72); white-space: nowrap; overflow: hidden; }
+.body { padding-bottom: 12px; }
+.foot-upd { display: flex; align-items: center; gap: 7px; color: var(--text-2); }
+.foot-upd .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green-2); box-shadow: 0 0 6px var(--green-glow); }
+.foot-upd.off .dot { background: var(--muted); box-shadow: none; }
+.foot-link { background: none; border: 0; padding: 0; font: inherit; color: var(--muted); text-decoration: underline dotted; cursor: pointer; }
+.foot-link:hover { color: var(--text); }
+.foot-sep { width: 1px; height: 12px; background: var(--line-2); }
+.foot-btn { background: var(--card-2); border: 1px solid var(--line-2); border-radius: 6px; padding: 2px 10px; font: inherit; font-weight: 700; color: var(--text); cursor: pointer; }
+.foot-btn:hover { background: var(--blue); border-color: var(--blue); color: #fff; }
+.foot-ver { color: var(--dim); }
+@media (max-width: 1080px) { .foot-hint { display: none; } }
+.disclaimer a { color: var(--muted); text-decoration: underline dotted; cursor: pointer; }
+.disclaimer a:hover { color: var(--blue-2); }
+
+/* Адрес ссылки в углу, как в браузере */
+.linkbar { position: absolute; z-index: 45; left: 0; bottom: 0; max-width: 62%; padding: 4px 12px 5px; font-size: 11.5px; color: var(--text-2); background: var(--card-2); border: 1px solid var(--line-2); border-left: 0; border-bottom: 0; border-radius: 0 9px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; opacity: 0; transition: opacity .12s; }
+.linkbar.on { opacity: 1; }
+body.mode-mini .linkbar { display: none; }
+/* Свечение кнопки «Играть» не должно обрезаться краями панели */
+.play { width: 324px; padding: 6px 16px; margin: -6px -16px; }
+.btn-play:hover { box-shadow: 0 6px 20px rgba(255, 138, 31, .5); }
+@keyframes ring { 0% { opacity: .7; transform: scale(1); } 100% { opacity: 0; transform: scale(1.04, 1.24); } }
+.foot[hidden] { display: none; }

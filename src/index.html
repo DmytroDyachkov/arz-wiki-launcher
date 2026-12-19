@@ -62,7 +62,7 @@
       <button class="tab" data-tab="news"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 21V5M9 8h6"/></svg><span>Wiki</span><i class="tab-count" id="scripts-new" hidden></i></button>
       <button class="tab" data-tab="official"><svg viewBox="0 0 24 24"><path d="M4 5h13v14H6a2 2 0 0 1-2-2zM17 9h3v8a2 2 0 0 1-2 2H6M7.5 9h6M7.5 13h6"/></svg><span>Arizona</span></button>
       <button class="tab" data-tab="accounts"><svg viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0"/></svg><span>Аккаунты</span></button>
-      <button class="tab" data-tab="files"><svg viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg><span>Файлы</span></button>
+      <button class="tab" data-tab="files"><svg viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg><span>Сборки</span><i class="tab-count" id="builds-new" hidden></i></button>
     </nav>
     <span class="grow" data-tauri-drag-region></span>
     <button class="rail-btn" data-drawer="open" title="Настройки игры и лаунчера"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"/></svg><span>Настройки</span></button>
@@ -77,7 +77,7 @@
         <input id="wiki-search" placeholder="Найти гайд или скрипт на arz-wiki.com" maxlength="80" spellcheck="false">
       </label>
       <span class="grow" data-tauri-drag-region></span>
-      <button class="top-link" data-url="https://t.me/arizona_wiki" title="Telegram-канал @arizona_wiki">✈ @arizona_wiki</button>
+      <button class="top-link" data-url="https://t.me/arizona_wiki_chat" title="Наш чат в Telegram: вопросы, скрипты, общение">✈ Чат в Telegram</button>
       <div class="win-btns">
         <button class="win-btn" data-mode="mini" title="Мини-режим: быстрый запуск">▭</button>
         <button class="win-btn" data-win="minimize" title="Свернуть">—</button>
@@ -171,9 +171,48 @@
 
         <!-- Файлы игры -->
         <section class="page" id="page-files">
-          <div class="page-head"><h2>Файлы игры</h2></div>
+          <div class="page-head"><h2>Сборки игры</h2><button class="btn btn-accent" id="build-add">＋ Добавить сборку</button></div>
+          <p class="lead">Сборка — это отдельная папка с игрой. Держите несколько: зимнюю, летнюю, для слабого ПК — и переключайтесь в один клик, как между аккаунтами. Папку с игрой скопируйте сами, а здесь укажите, где она лежит.</p>
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head"><span>Мои сборки</span></div>
+              <ul class="acc-list" id="build-list"></ul>
+            </div>
+            <div class="card" id="build-form">
+              <div class="card-head"><span id="build-form-title">Новая сборка</span></div>
+              <input type="hidden" id="build-id">
+              <label class="field"><span>Название</span><input id="build-nm" class="input" placeholder="например: Зимняя" maxlength="40"></label>
+              <div class="row gap">
+                <label class="field grow"><span>Папка с игрой (где gta_sa.exe)</span><input id="build-dir" class="input" spellcheck="false"></label>
+                <button class="btn align-end" id="build-dir-pick">Выбрать…</button>
+              </div>
+              <label class="field"><span>Заметка</span><input id="build-note" class="input" placeholder="например: зимние текстуры, ENB" maxlength="120"></label>
+              <div class="row gap">
+                <button class="btn btn-accent" id="build-save">Сохранить</button>
+                <button class="btn" id="build-new">Очистить</button>
+              </div>
+              <div class="status" id="build-status"></div>
+            </div>
+          </div>
           <div class="card">
-            <div class="card-head"><span>Проверка и докачка файлов</span>
+            <div class="card-head"><span>Обновление всех сборок</span>
+              <span class="help" data-help="Лаунчер сверяет файлы каждой сборки со списком с официального CDN Аризоны и показывает, что отличается. Потом одной кнопкой докачивает изменённое сразу во все сборки. Внимание: файлы игры, которые вы заменили модами, тоже считаются изменёнными и вернутся к оригиналу. Папки moonloader/config, moonloader/resources, mods.img и AZVoice не трогаются.">?</span></div>
+            <div class="row gap">
+              <button class="btn" id="all-check">Проверить все сборки</button>
+              <button class="btn btn-accent" id="all-dl" disabled>Скачать изменённое во все</button>
+            </div>
+            <ul class="all-list" id="all-list"></ul>
+            <div class="status" id="all-status">После обновления игры нажмите «Проверить все сборки».</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><span>Скрипты в сборках</span>
+              <span class="help" data-help="Лаунчер читает название и версию Lua-скриптов из папки moonloader каждой сборки и ищет их в каталоге arz-wiki.com. Сверка идёт по названию, поэтому иногда может ошибаться — перед обновлением загляните на страницу скрипта. Сами файлы лаунчер не меняет.">?</span></div>
+            <div class="row gap"><button class="btn btn-blue" id="scr-check">Проверить скрипты</button></div>
+            <div class="status" id="scr-status">Покажу, для каких скриптов на arz-wiki.com вышла версия новее.</div>
+            <div id="scr-out"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><span>Проверка активной сборки</span>
               <span class="help" data-help="Лаунчер берёт список файлов (game.json) с официального CDN Аризоны и сверяет ваши файлы: размер, дату и хеш MD5. Скачиваются только отличающиеся файлы, тоже только с CDN Аризоны. Папки moonloader/config, moonloader/resources, mods.img и AZVoice не трогаются.">?</span></div>
             <div class="row gap">
               <button class="btn" id="chk-base">Проверить базовые файлы</button>
@@ -209,6 +248,10 @@
           <span class="chev">›</span>
           <span id="sel-meta" hidden></span>
         </div>
+        <button class="pcard build-card" id="build-open" title="Сборка — папка с игрой. Можно держать несколько и переключаться">
+          <svg viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg>
+          <span class="plbl">Сборка</span><b id="build-name">—</b><span class="grow"></span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
         <button id="play-btn" class="btn-play"><b>ИГРАТЬ</b></button>
         <div class="play-state">
           <div class="status" id="play-status">Готово к запуску игры</div>
@@ -216,6 +259,7 @@
         </div>
         <button class="running" id="running" hidden title="Принудительно закрыть игру (все окна gta_sa.exe)"><i class="dot"></i><span id="running-text">Игра запущена</span><b>закрыть</b></button>
 
+        <button class="ad" id="ad" hidden></button>
         <div class="pcard online-card">
           <div class="plbl">Общий онлайн Arizona RP</div>
           <div class="hero-online-row"><div class="hero-online" id="hero-online">—</div>
@@ -228,7 +272,17 @@
         </div>
       </aside>
     </div>
+    <footer class="foot">
+      <span class="foot-upd" id="foot-upd"><i class="dot"></i><span id="foot-upd-text">Автообновление включено</span></span>
+      <button class="foot-link" id="foot-toggle">выключить</button>
+      <span class="foot-sep"></span>
+      <span class="foot-hint">Лаунчер перестал работать? Проверьте обновление:</span>
+      <button class="foot-btn" id="foot-check">Проверить обновления</button>
+      <span class="grow"></span>
+      <span class="foot-ver" id="foot-ver"></span>
+    </footer>
   </div>
+  <div class="linkbar" id="linkbar"></div>
 
   <!-- Настройки: выезжают справа -->
   <div class="drawer-veil" id="drawer-veil" data-drawer="close" hidden></div>
@@ -238,7 +292,7 @@
         <div class="card">
           <div class="card-head"><span>Игра</span></div>
           <div class="row gap">
-            <label class="field grow"><span>Папка с игрой (где gta_sa.exe)</span><input id="game-dir" class="input"></label>
+            <label class="field grow"><span>Папка активной сборки (где gta_sa.exe)</span><input id="game-dir" class="input"></label>
             <button class="btn align-end" id="game-dir-pick">Выбрать…</button>
             <button class="btn align-end" id="game-dir-detect" title="Взять путь из официального лаунчера">Найти</button>
           </div>
@@ -266,14 +320,16 @@
           <span class="help" data-help="Падающий снег поверх окна. Если мешает или лаунчер подтормаживает — выключите.">?</span></label>
         <label class="opt"><span class="switch"><input type="checkbox" id="ui-autoupd"><span></span></span>
           <span class="opt-label">Обновлять лаунчер самому<div class="opt-key" id="ver-line">версия …</div></span>
-          <span class="help" data-help="При запуске лаунчер проверяет новую версию на GitHub, скачивает её, сверяет цифровую подпись и перезапускается. Если игра запущена, обновление подождёт. Если выключить, появится только полоска с кнопкой «Обновить».">?</span></label>
+          <span class="help" data-help="При запуске лаунчер проверяет новую версию на GitHub, скачивает её, сверяет цифровую подпись и перезапускается. Если игра запущена, обновление подождёт. Если выключить, внизу окна появится полоска с кнопкой «Проверить обновления».">?</span></label>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-payday"><span></span></span>
+          <span class="opt-label">Напоминать о PayDay<div class="opt-key">уведомление Windows за 5 минут</div></span>
+          <span class="help" data-help="В 55 минут каждого часа Windows покажет уведомление «До PayDay 5 минут», чтобы вы успели зайти в игру. Работает, пока лаунчер открыт или свёрнут в трей. Если игра уже запущена, уведомление не приходит.">?</span></label>
         <div class="row gap about">
           <button class="btn" id="upd-check">Проверить обновления</button>
-          <button class="btn" data-url="https://github.com/DmytroDyachkov/arz-wiki-launcher">Исходный код</button>
         </div>
       </div>
       <div class="status" id="set-status"></div>
-      <p class="disclaimer">Кастомный лаунчер arz-wiki.com, не связан с Arizona Games и не заменяет официальный лаунчер. Файлы игры скачиваются только с официального CDN Arizona RP.</p>
+      <p class="disclaimer">Кастомный лаунчер arz-wiki.com, не связан с Arizona Games и не заменяет официальный лаунчер. Файлы игры скачиваются только с официального CDN Arizona RP. <a data-url="https://github.com/DmytroDyachkov/arz-wiki-launcher">Исходный код на GitHub</a></p>
     </div>
   </aside>
 </div>
@@ -309,6 +365,7 @@
 </div>
 
   <div class="pop acc-pop" id="acc-pop" hidden></div>
+  <div class="pop acc-pop" id="build-pop" hidden></div>
   <div class="pop" id="sel-pop" hidden></div>
   <div class="toasts" id="toasts" aria-live="polite"></div>
   <div class="tip" id="tip" hidden></div>

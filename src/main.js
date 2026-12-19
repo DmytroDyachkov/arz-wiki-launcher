@@ -77,6 +77,15 @@ document.addEventListener('mouseover', (e) => {
   tip.style.top = (top + tip.offsetHeight > window.innerHeight ? r.top - tip.offsetHeight - 8 : top) + 'px';
 });
 
+// ---------- адрес ссылки в углу, как в браузере ----------
+document.addEventListener('mouseover', (e) => {
+  const u = e.target.closest ? e.target.closest('[data-url], [data-ad]') : null, bar = $('#linkbar');
+  if (!u) { bar.classList.remove('on'); return; }
+  bar.textContent = (u.dataset.url || u.dataset.ad).replace(/[?&]utm_.*$/, '');
+  bar.classList.add('on');
+});
+document.documentElement.addEventListener('mouseleave', () => $('#linkbar').classList.remove('on'));
+
 // ---------- вкладки и ссылки ----------
 $$('.tab').forEach((b) => b.addEventListener('click', () => {
   $$('.tab').forEach((x) => x.classList.toggle('active', x === b));
@@ -116,7 +125,9 @@ async function loadSettings() {
   $('#nick').value = s.nick || '';
   $('#ui-photo').checked = ui.get('photo', true);
   $('#ui-snow').checked = ui.get('snow', true);
-  $('#ui-autoupd').checked = ui.get('autoupd', true);
+  $('#ui-payday').checked = !!s.payday_notify;
+  drawFoot();
+  renderBuilds();
   $('#mini-nick').value = s.nick || '';
   document.body.classList.toggle('mode-mini', s.ui_mode === 'mini');
   $('#game-dir').value = s.game_dir || '';
@@ -163,7 +174,11 @@ function renderOptions() {
   }));
 }
 
-$('#game-dir').addEventListener('change', (e) => { state.settings.game_dir = e.target.value.trim(); $('#upd-dir').textContent = state.settings.game_dir; saveSettings(); });
+$('#game-dir').addEventListener('change', (e) => {
+  state.settings.game_dir = e.target.value.trim(); $('#upd-dir').textContent = state.settings.game_dir; saveSettings();
+  // папка активной сборки меняется вместе с этим полем — перечитываем список
+  setTimeout(async () => { state.settings.builds = (await invoke('get_settings')).builds; renderBuilds(); }, 700);
+});
 $('#mem').addEventListener('change', (e) => { state.settings.mem = +e.target.value; saveSettings(); });
 $('#cdn').addEventListener('change', (e) => { state.settings.cdn = +e.target.value; saveSettings(); });
 $('#srv-pass').addEventListener('change', (e) => { state.settings.server_password = e.target.value; saveSettings(); });
@@ -444,7 +459,7 @@ function placePop(pop, anchor, w) {
   pop.style.top = Math.max(8, down ? r.bottom + 8 : r.top - pop.offsetHeight - 8) + 'px';
 }
 function closePops() { $$('.pop').forEach((p) => { p.hidden = true; }); $$('.open-pop').forEach((b) => b.classList.remove('open-pop')); }
-document.addEventListener('mousedown', (e) => { if (!e.target.closest('.pop, #acc-open, .psel')) closePops(); });
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('.pop, #acc-open, #build-open, .psel')) closePops(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePops(); });
 window.addEventListener('resize', closePops);
 
@@ -563,6 +578,196 @@ function pickAccount(a) {
   setStatus($('#play-status'), 'Готово к запуску игры');
 }
 
+// ---------- сборки игры ----------
+const sameDir = (a, b) => { const n = (s) => String(s || '').trim().replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase(); return !!n(a) && n(a) === n(b); };
+const activeBuild = () => (state.settings.builds || []).find((b) => sameDir(b.dir, state.settings.game_dir)) || null;
+const buildIc = (b) => `<span class="srv-ic build-ic"><i>${esc((b.name || '?')[0].toUpperCase())}</i></span>`;
+function applyBuilds(s) {
+  state.settings = s;
+  $('#game-dir').value = s.game_dir || '';
+  $('#upd-dir').textContent = s.game_dir || 'не выбрана';
+  renderBuilds(); updatePreview();
+}
+function renderBuilds() {
+  const l = state.settings.builds || [], act = activeBuild();
+  $('#build-name').textContent = act ? act.name : (l.length ? 'не выбрана' : 'добавьте папку с игрой');
+  $('#build-list').innerHTML = l.length ? l.map((b) => `
+    <li class="acc">
+      ${buildIc(b)}
+      <div class="acc-info"><b>${esc(b.name)}${act && act.id === b.id ? ' <span class="news-tag new">активна</span>' : ''}</b><span class="muted small" title="${esc(b.dir)}">${esc(b.dir)}</span></div>
+      ${act && act.id === b.id ? '' : `<button class="btn btn-accent" data-b-use="${esc(b.id)}">Выбрать</button>`}
+      <button class="btn" data-b-edit="${esc(b.id)}">Изменить</button>
+      <button class="btn" data-b-del="${esc(b.id)}" title="Убрать из списка. Файлы игры останутся на диске">✕</button>
+      ${b.note ? `<div class="acc-note">${esc(b.note)}</div>` : ''}
+    </li>`).join('') : '<li class="acc-empty"><b>＋</b>Сборок пока нет.<br>Укажите справа название и папку с игрой.</li>';
+}
+function buildForm(b) {
+  $('#build-id').value = b ? b.id : '';
+  $('#build-nm').value = b ? b.name : '';
+  $('#build-dir').value = b ? b.dir : '';
+  $('#build-note').value = b ? b.note : '';
+  $('#build-form-title').textContent = b ? 'Изменить сборку' : 'Новая сборка';
+}
+function buildAdd() {
+  document.querySelector('.tab[data-tab="files"]').click();
+  buildForm(null);
+  const f = $('#build-form'); f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash');
+  $('#build-nm').focus();
+  setStatus($('#build-status'), 'Впишите название, выберите папку с игрой и нажмите «Сохранить».');
+}
+async function buildUse(id) {
+  try {
+    applyBuilds(await invoke('build_use', { id }));
+    const b = activeBuild();
+    toast('build', 'ok', `Сборка «${b ? b.name : ''}» выбрана`, 'Кнопка «Играть» запустит игру из этой папки.', null, 4000);
+  } catch (e) { toast('build', 'err', 'Не удалось выбрать сборку', String(e)); }
+}
+$('#build-add').addEventListener('click', buildAdd);
+$('#build-new').addEventListener('click', () => buildForm(null));
+$('#build-dir-pick').addEventListener('click', async () => {
+  const dir = await T.dialog.open({ directory: true, title: 'Папка с gta_sa.exe' });
+  if (dir) $('#build-dir').value = dir;
+});
+$('#build-save').addEventListener('click', async () => {
+  const build = { id: $('#build-id').value, name: $('#build-nm').value, dir: $('#build-dir').value, note: $('#build-note').value.trim() };
+  try {
+    applyBuilds(await invoke('build_save', { build }));
+    buildForm(null);
+    setStatus($('#build-status'), 'Сборка сохранена. Переключайте сборки в списке слева или кнопкой «Сборка» над «Играть».', 'ok');
+  } catch (e) { setStatus($('#build-status'), String(e), 'err'); }
+});
+$('#build-list').addEventListener('click', async (e) => {
+  const get = (k) => e.target.closest(`[data-b-${k}]`)?.getAttribute(`data-b-${k}`);
+  let i;
+  if ((i = get('use'))) buildUse(i);
+  else if ((i = get('edit'))) buildForm(state.settings.builds.find((b) => b.id === i));
+  else if ((i = get('del'))) {
+    if (!confirm('Убрать сборку из списка? Файлы игры останутся на диске.')) return;
+    applyBuilds(await invoke('build_delete', { id: i }));
+  }
+});
+$('#build-open').addEventListener('click', () => {
+  const pop = $('#build-pop');
+  if (!pop.hidden) { closePops(); return; }
+  closePops();
+  const act = activeBuild();
+  pop.innerHTML = '<div class="pop-head">Сборки игры</div><div class="pop-list">' + ((state.settings.builds || []).map((b) => `
+    <button class="pop-acc ${act && act.id === b.id ? 'on' : ''}" data-b-pick="${esc(b.id)}">${buildIc(b)}
+      <span class="grow"><b>${esc(b.name)}</b><small>${esc(b.dir)}</small>${b.note ? `<em>${esc(b.note)}</em>` : ''}</span>
+      ${act && act.id === b.id ? '<i class="tick">✓</i>' : ''}</button>`).join('') || '<div class="pop-empty">Сборок пока нет</div>')
+    + '</div><div class="pop-foot"><button class="btn btn-blue" data-b-add>＋ Добавить сборку</button><button class="btn" data-goto="files">Управлять</button></div>';
+  placePop(pop, $('#build-open'));
+  $('#build-open').classList.add('open-pop');
+});
+$('#build-pop').addEventListener('click', (e) => {
+  const p = e.target.closest('[data-b-pick]');
+  if (p) buildUse(p.dataset.bPick);
+  else if (e.target.closest('[data-b-add]')) buildAdd();
+  else if (!e.target.closest('[data-goto]')) return;
+  closePops();
+});
+
+// Обновление всех сборок: сверяем все сразу, потом докачиваем во все сразу
+let allScan = {}, allRows = {};
+function allRow(dir, text, kind = '', pct = null) {
+  const li = allRows[dir];
+  if (!li) return;
+  if (text != null) { const s = li.querySelector('.all-st'); s.textContent = text; s.className = 'all-st ' + kind; }
+  if (pct != null) li.querySelector('.progress-bar').style.width = pct + '%';
+}
+$('#all-check').addEventListener('click', async () => {
+  const bs = state.settings.builds || [];
+  if (!bs.length) { setStatus($('#all-status'), 'Сначала добавьте хотя бы одну сборку.', 'err'); return; }
+  $('#all-check').disabled = true; $('#all-dl').disabled = true;
+  allScan = {}; allRows = {};
+  $('#all-list').innerHTML = '';
+  bs.forEach((b) => {
+    const li = document.createElement('li');
+    li.innerHTML = `${buildIc(b)}<div class="grow"><b>${esc(b.name)}</b><span class="all-st">жду список файлов…</span><div class="progress"><div class="progress-bar"></div></div></div>`;
+    $('#all-list').appendChild(li); allRows[b.dir] = li;
+  });
+  setStatus($('#all-status'), 'Сверяю файлы всех сборок с CDN Аризоны…');
+  await Promise.all(bs.map(async (b) => {
+    try {
+      const r = await invoke('check_files', { onlyBase: false, dir: b.dir });
+      allScan[b.dir] = r;
+      allRow(b.dir, r.changed.length ? `отличается файлов: ${r.changed.length} (${fmtMB(r.download_bytes)})` : `всё в порядке, проверено ${r.total}`, r.changed.length ? 'warn' : 'ok', 100);
+    } catch (e) { allRow(b.dir, String(e), 'err', 0); }
+  }));
+  const need = Object.values(allScan).filter((r) => r.changed.length);
+  const bytes = need.reduce((a, r) => a + r.download_bytes, 0);
+  $('#all-check').disabled = false;
+  $('#all-dl').disabled = !need.length;
+  $('#all-dl').textContent = need.length ? `Скачать изменённое во все (${fmtMB(bytes)})` : 'Скачать изменённое во все';
+  setStatus($('#all-status'), need.length ? `Нужно обновить сборок: ${need.length}. Нажмите «Скачать изменённое во все».` : 'Все сборки в порядке.', need.length ? '' : 'ok');
+});
+$('#all-dl').addEventListener('click', async () => {
+  const need = Object.entries(allScan).filter(([, r]) => r.changed.length);
+  if (!need.length) return;
+  if (!confirm('Скачать изменённые файлы во все сборки?\n\nФайлы игры, которые вы заменили модами, вернутся к оригиналу. Скрипты и настройки moonloader не трогаются.')) return;
+  $('#all-dl').disabled = true; $('#all-check').disabled = true;
+  setStatus($('#all-status'), 'Скачиваю во все сборки сразу…');
+  let fail = 0;
+  await Promise.all(need.map(async ([dir, r]) => {
+    allRow(dir, 'скачиваю…', '', 0);
+    try {
+      const n = await invoke('download_files', { paths: r.changed.map((c) => c.path), dir });
+      allRow(dir, `обновлено файлов: ${n}`, 'ok', 100); delete allScan[dir];
+    } catch (e) { fail++; allRow(dir, 'ошибка: ' + e, 'err'); }
+  }));
+  $('#all-check').disabled = false; $('#all-dl').disabled = !fail;
+  setStatus($('#all-status'), fail ? `Не обновилось сборок: ${fail}. Попробуйте ещё раз.` : 'Все сборки обновлены.', fail ? 'err' : 'ok');
+  toast('all-upd', fail ? 'err' : 'ok', fail ? 'Часть сборок не обновилась' : 'Все сборки обновлены', '', null, 6000);
+});
+
+// Скрипты moonloader: сверяем версии с каталогом arz-wiki.com
+const SCR = { update: ['есть новее', 'upd'], ok: ['актуальна', 'ok'], noversion: ['сравните сами', 'unk'] };
+async function checkScripts(manual) {
+  const st = $('#scr-status');
+  if (manual) { $('#scr-check').disabled = true; setStatus(st, 'Загружаю каталог скриптов arz-wiki.com и читаю папки moonloader…'); }
+  try {
+    const res = await invoke('check_scripts', { force: false });
+    let upd = 0, found = 0;
+    $('#scr-out').innerHTML = res.map((r) => {
+      const b = state.settings.builds.find((x) => sameDir(x.dir, r.dir)) || { name: r.dir };
+      const on = r.scripts.filter((s) => s.status !== 'nosite'), off = r.scripts.filter((s) => s.status === 'nosite');
+      const u = on.filter((s) => s.status === 'update').length;
+      upd += u; found += on.length;
+      return `<div class="scr-build"><div class="scr-head">${buildIc(b)}<b>${esc(b.name)}</b><span class="muted small">${r.error ? esc(r.error) : `скриптов: ${r.scripts.length} · на сайте найдено: ${on.length}${u ? ` · обновлений: ${u}` : ''}`}</span></div>
+        ${on.length ? `<ul class="scr-list">${on.map((s) => `<li class="${SCR[s.status][1]}" data-url="${esc(s.url)}" title="${esc(s.title)}">
+          <span class="scr-name">${esc(s.file)}</span><span class="scr-ver">у вас ${esc(s.local || '—')}</span><span class="scr-ver">на сайте ${esc(s.site || '—')}</span>
+          <span class="scr-tag">${SCR[s.status][0]}</span></li>`).join('')}</ul>` : ''}
+        ${off.length ? `<details class="scr-off"><summary>Нет в каталоге сайта: ${off.length}</summary><p>${off.map((s) => esc(s.file)).join(' · ')}</p></details>` : ''}</div>`;
+    }).join('');
+    $('#builds-new').hidden = !upd; $('#builds-new').textContent = upd;
+    setStatus(st, upd ? `Вышли новые версии: ${upd}. Нажмите на скрипт, чтобы открыть его страницу.` : found ? 'Новых версий не нашлось.' : 'В сборках нет скриптов из каталога сайта.', upd ? '' : 'ok');
+    const key = 'arzScrUpd', was = +localStorage.getItem(key) || 0;
+    if (upd && (manual || upd !== was)) toast('scr', 'info', `Обновления скриптов: ${upd}`, 'На arz-wiki.com вышли версии новее ваших.', { label: 'Показать', run: () => document.querySelector('.tab[data-tab="files"]').click() }, 10000);
+    localStorage.setItem(key, upd);
+  } catch (e) { if (manual) setStatus(st, String(e), 'err'); }
+  $('#scr-check').disabled = false;
+}
+$('#scr-check').addEventListener('click', () => checkScripts(true));
+
+// ---------- рекламный баннер ----------
+let adI = 0;
+function showAd() {
+  const l = state.ads || [], a = l[adI % (l.length || 1)], el = $('#ad');
+  el.hidden = !a;
+  if (!a) return;
+  el.dataset.ad = a.url;
+  el.classList.toggle('text', !a.image);
+  el.innerHTML = `${a.image ? `<img src="${esc(a.image)}" alt="">` : ''}<span class="ad-text"><b>${esc(a.title)}</b><span>${esc(a.text)}</span></span>${a.ad ? '<i class="ad-mark">реклама</i>' : ''}`;
+}
+async function loadBanners() {
+  state.ads = await invoke('get_banners');
+  showAd();
+}
+setInterval(() => { if ((state.ads || []).length > 1) { adI++; showAd(); } }, 20000);
+$('#ad').addEventListener('click', () => invoke('open_ad', { url: $('#ad').dataset.ad }).catch(() => {}));
+// баннеру не хватило места по высоте — прячем, чтобы не торчал обрезок
+new ResizeObserver(() => { const el = $('#ad'); el.classList.toggle('tiny', !el.hidden && el.offsetHeight < 60); }).observe($('.play'));
+
 // ---------- файлы игры ----------
 let lastScan = null;
 async function runScan(onlyBase) {
@@ -592,6 +797,7 @@ $('#dl-btn').addEventListener('click', async () => {
 });
 if (T) T.event.listen('upd-progress', ({ payload: p }) => {
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+  if (p.tag) { allRow(p.tag, p.stage === 'download' ? `скачиваю ${fmtMB(p.done)} из ${fmtMB(p.total)}` : `проверяю ${p.done} из ${p.total}`, '', pct); return; }
   $('#upd-bar').style.width = pct + '%';
   $('#dock-line').style.width = pct + '%';
   if (p.stage === 'download') setStatus($('#upd-status'), `Скачиваю ${p.file} — ${fmtMB(p.done)} из ${fmtMB(p.total)}`);
@@ -622,7 +828,7 @@ async function loadFeed() {
         ${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy">` : ''}<span>${esc(n.title)}</span></div>`).join('')
     : f.posts.length
       ? f.posts.slice(0, 3).map((n) => `<div class="slide text" data-url="${esc(n.url)}"><span>${esc(n.title)}</span><em>${date(n.date)}</em></div>`).join('')
-      : ['Скрипты и моды|https://arz-wiki.com/scripts/|каталог с описаниями', 'Гайды для новичков|https://arz-wiki.com/articles/|заработок, работы, семьи', 'Канал @arizona_wiki|https://t.me/arizona_wiki|новости первыми']
+      : ['Скрипты и моды|https://arz-wiki.com/scripts/|каталог с описаниями', 'Гайды для новичков|https://arz-wiki.com/articles/|заработок, работы, семьи', 'Чат в Telegram|https://t.me/arizona_wiki_chat|вопросы и общение']
           .map((x) => x.split('|')).map(([t, u, d]) => `<div class="slide text" data-url="${u}"><span>${t}</span><em>${d}</em></div>`).join('');
   // Свой фон с нашего сервера (если задан в ленте) важнее арта обновления
   if (f.background) { state.ownBg = f.background; setPhoto(); }
@@ -719,6 +925,7 @@ setInterval(() => { if (document.body.classList.contains('mode-mini')) refreshKi
 async function checkUpdate(auto = false, manual = false) {
   const r = await invoke('check_update');
   $('#ver-line').textContent = `версия ${r.current}`;
+  $('#foot-ver').textContent = 'v' + r.current;
   if (!r.available) {
     if (manual) r.error ? toast('upd', 'err', 'Не удалось проверить обновления', 'Проверьте интернет или VPN.') : toast('upd', 'ok', 'У вас последняя версия', `arz-wiki launcher ${r.current}`, null, 5000);
     return;
@@ -727,6 +934,7 @@ async function checkUpdate(auto = false, manual = false) {
   $('#update-text').textContent = `Вышла версия ${v} (у вас ${r.current}).${r.available.notes ? ' ' + r.available.notes : ''}`;
   $('#update-bar').hidden = false;
   setStatus($('#mini-status'), `Доступна версия ${v} — откройте полное окно и нажмите «Обновить»`);
+  if (manual) toast('upd', 'info', `Вышла версия ${v}`, r.available.notes || 'Нажмите «Обновить» — лаунчер перезапустится сам.', { label: 'Обновить', run: () => $('#update-btn').click() }, 0);
   if (auto && ui.get('autoupd', true) && localStorage.getItem('arzUpdTried') !== v && !(await invoke('game_count'))) {
     localStorage.setItem('arzUpdTried', v);
     toast('upd', 'info', `Ставлю обновление ${v}`, 'Лаунчер перезапустится сам.', null, 0);
@@ -734,7 +942,28 @@ async function checkUpdate(auto = false, manual = false) {
   }
 }
 $('#upd-check').addEventListener('click', () => checkUpdate(false, true).catch(() => {}));
-$('#ui-autoupd').addEventListener('change', (e) => ui.set('autoupd', e.target.checked));
+$('#ui-autoupd').addEventListener('change', (e) => { ui.set('autoupd', e.target.checked); drawFoot(); });
+// Полоска внизу: включено ли автообновление, и кнопка на случай, если лаунчер перестал работать
+function drawFoot() {
+  const on = ui.get('autoupd', true);
+  $('#ui-autoupd').checked = on;
+  $('.foot').hidden = on; // пока автообновление включено, полоска не нужна
+  $('#foot-upd').classList.toggle('off', !on);
+  $('#foot-upd-text').textContent = on ? 'Автообновление включено' : 'Автообновление выключено';
+  $('#foot-toggle').textContent = on ? 'выключить' : 'включить';
+  $('#foot-toggle').title = on ? 'Лаунчер перестанет обновляться сам. Новые версии — только по кнопке «Проверить обновления»' : 'Лаунчер снова будет обновляться сам при запуске';
+}
+$('#foot-toggle').addEventListener('click', () => {
+  const on = !ui.get('autoupd', true);
+  ui.set('autoupd', on); drawFoot();
+  toast('autoupd', on ? 'ok' : 'info', on ? 'Автообновление включено' : 'Автообновление выключено', on ? 'Новые версии лаунчер поставит сам при запуске.' : 'Теперь проверяйте обновления кнопкой внизу окна.', null, 5000);
+});
+$('#foot-check').addEventListener('click', () => checkUpdate(false, true).catch(() => {}));
+$('#ui-payday').addEventListener('change', async (e) => {
+  const on = e.target.checked;
+  try { await invoke('payday_notify_set', { on }); state.settings.payday_notify = on; if (on) toast('pd', 'ok', 'Напоминание о PayDay включено', 'Сейчас Windows должна показать пробное уведомление.', null, 6000); }
+  catch (err) { e.target.checked = !on; toast('pd', 'err', 'Не удалось включить напоминание', String(err)); }
+});
 $('#update-btn').addEventListener('click', async () => {
   $('#update-btn').disabled = true;
   $('#update-text').textContent = 'Скачиваю и проверяю подпись…';
@@ -834,12 +1063,19 @@ function drawHistory(servers) {
   loadServers(true);
   loadFeed().catch(() => {});
   loadOfficial().catch(() => {});
-  invoke('app_version').then((v) => { $('#ver-line').textContent = 'версия ' + v; });
+  invoke('app_version').then((v) => { $('#ver-line').textContent = 'версия ' + v; $('#foot-ver').textContent = 'v' + v; });
+  loadBanners().catch(() => {});
+  setTimeout(() => checkScripts(false), 4000);
   checkUpdate(true).catch(() => {});
   setInterval(() => checkUpdate().catch(() => {}), 3 * 3600000);
   const tab = await invoke('start_tab');
   if (tab === 'settings') drawer(true);
   else if (tab === 'accpop') $('#acc-open').click();
+  else if (tab === 'buildpop') $('#build-open').click();
+  else if (tab === 'hover') setTimeout(() => document.querySelector('#home-news [data-url]')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })), 5000);
+  else if (tab === 'paydaytest') $('#ui-payday').click();
+  else if (tab === 'allcheck') { document.querySelector('.tab[data-tab="files"]').click(); $('#all-check').click(); $('.content').scrollTop = $('#all-list').offsetTop - 200; }
+  else if (tab === 'scripts') { document.querySelector('.tab[data-tab="files"]').click(); await checkScripts(true); $('.content').scrollTop = $('#scr-out').offsetTop - 160; }
   else if (tab) { const b = document.querySelector(`.tab[data-tab="${tab === 'play' ? 'home' : tab}"]`); if (b) b.click(); }
   refreshKill().catch(() => {});
   trackGame();

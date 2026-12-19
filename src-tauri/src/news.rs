@@ -1,7 +1,7 @@
 //! Лента arz-wiki.com: последние статьи и новые версии скриптов.
 //! Сначала пробуем эндпоинт /api/arz/v1/launcher-feed (docs/site/arz-launcher-feed.php). Пока его на сайте нет —
 //! разбираем карточки с публичных страниц «Статьи» и «Скрипты» раздела Arizona RP: заголовок, обложка, дата, версия.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -10,7 +10,8 @@ const SITE: &str = "https://arz-wiki.com/";
 const ARTICLES: &str = "https://arz-wiki.com/arz-rp/articles/";
 const SCRIPTS: &str = "https://arz-wiki.com/arz-rp/scripts/";
 
-#[derive(Serialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default)]
 pub struct Item {
     pub id: String,
     pub title: String,
@@ -135,6 +136,73 @@ pub async fn fetch(client: &reqwest::Client) -> Feed {
     let (a, s) = futures_util::future::join(page_cards(client, ARTICLES, "arz-pc"), page_cards(client, SCRIPTS, "arz-sc")).await;
     let error = a.as_ref().err().or(s.as_ref().err()).cloned().unwrap_or_default();
     Feed { news: a.unwrap_or_default(), scripts: s.unwrap_or_default(), source: ARTICLES.into(), error, ..Default::default() }
+}
+
+/// Страница каталога с повтором: сайт отвечает 429, если спрашивать слишком часто.
+async fn page_cards_retry(client: &reqwest::Client, url: &str, class: &str) -> Result<Vec<Item>, String> {
+    let mut last = String::new();
+    for attempt in 0..3u64 {
+        match page_cards(client, url, class).await {
+            Ok(v) => return Ok(v),
+            Err(e) => last = e,
+        }
+        tokio::time::sleep(Duration::from_millis(1500 * (attempt + 1))).await;
+    }
+    Err(last)
+}
+
+/// Весь каталог скриптов раздела Arizona RP: первая страница говорит, сколько страниц всего, остальные качаем по 2 сразу.
+pub async fn scripts_catalog(client: &reqwest::Client) -> Result<Vec<Item>, String> {
+    use futures_util::StreamExt;
+    let r = client.get(SCRIPTS).timeout(Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
+    let first = r.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
+    let mut pages = 1u32;
+    for part in first.split("/scripts/page/").skip(1) {
+        let n: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        pages = pages.max(n.parse().unwrap_or(1));
+    }
+    let mut all = parse_cards(&first, "arz-sc");
+    let rest: Vec<Result<Vec<Item>, String>> = futures_util::stream::iter(2..=pages.min(60))
+        .map(|n| async move { page_cards_retry(client, &format!("{SCRIPTS}page/{n}/"), "arz-sc").await })
+        .buffer_unordered(2)
+        .collect()
+        .await;
+    for r in rest {
+        all.extend(r?);
+    }
+    Ok(all)
+}
+
+// ---------- рекламный баннер ----------
+// Список баннеров лежит в репозитории лаунчера (banner.json), меняется без выпуска новой версии.
+const BANNER: &str = "https://raw.githubusercontent.com/DmytroDyachkov/arz-wiki-launcher/main/banner.json";
+
+#[derive(Serialize, Clone, Default, Debug)]
+pub struct Banner {
+    pub image: String,
+    pub url: String,
+    pub title: String,
+    pub text: String,
+    /// true — показать пометку «реклама».
+    pub ad: bool,
+}
+
+pub fn parse_banners(v: &Value) -> Vec<Banner> {
+    let https = |u: String| if u.starts_with("https://") { u } else { String::new() };
+    v.get("items").and_then(|x| x.as_array()).map(|a| a.iter()
+        .filter(|b| b.get("off").and_then(|x| x.as_bool()) != Some(true))
+        .map(|b| Banner { image: https(s(b, "image")), url: https(s(b, "url")), title: s(b, "title"), text: s(b, "text"), ad: b.get("ad").and_then(|x| x.as_bool()).unwrap_or(false) })
+        .filter(|b| !b.url.is_empty() && (!b.image.is_empty() || !b.title.is_empty()))
+        .take(10)
+        .collect()).unwrap_or_default()
+}
+
+pub async fn fetch_banners(client: &reqwest::Client) -> Vec<Banner> {
+    let url = std::env::var("ARZ_LAUNCHER_BANNER").unwrap_or_else(|_| BANNER.to_string());
+    match client.get(url).timeout(Duration::from_secs(8)).send().await {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.map(|v| parse_banners(&v)).unwrap_or_default(),
+        _ => vec![],
+    }
 }
 
 // ---------- официальные новости Arizona RP ----------

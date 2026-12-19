@@ -15,6 +15,21 @@ pub struct Account {
     pub has_password: bool,
 }
 
+/// Сборка — отдельная папка с игрой (например, зимняя и летняя). Активная та, чья папка записана в game_dir.
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default)]
+pub struct Build {
+    pub id: String,
+    pub name: String,
+    pub dir: String,
+    pub note: String,
+}
+
+pub fn same_dir(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.trim().trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
+    !a.trim().is_empty() && n(a) == n(b)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -35,6 +50,9 @@ pub struct Settings {
     pub seen_scripts: BTreeMap<String, String>,
     /// "full" — полное окно, "mini" — компактное окно быстрого запуска.
     pub ui_mode: String,
+    pub builds: Vec<Build>,
+    /// Напоминание Windows за 5 минут до PayDay. По умолчанию выключено.
+    pub payday_notify: bool,
 }
 
 impl Default for Settings {
@@ -56,6 +74,8 @@ impl Default for Settings {
             accounts: vec![],
             seen_scripts: BTreeMap::new(),
             ui_mode: "full".into(),
+            builds: vec![],
+            payday_notify: false,
         }
     }
 }

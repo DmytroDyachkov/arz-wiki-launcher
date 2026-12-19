@@ -17,11 +17,16 @@ Windows может показать предупреждение SmartScreen: у
 - Проверка файлов игры по MD5 и докачка изменённых с официального CDN.
 - Официальные новости Arizona RP, свежие статьи и скрипты arz-wiki.com.
 - График онлайна за сутки, таймер до PayDay, время в игре.
-- Автообновление с проверкой цифровой подписи.
+- Сборки: несколько папок с игрой (зимняя, летняя), переключение в один клик, обновление всех сразу.
+- Проверка Lua-скриптов каждой сборки: для каких на arz-wiki.com вышла версия новее.
+- Напоминание Windows за 5 минут до PayDay (по желанию, изначально выключено).
+- Автообновление с проверкой цифровой подписи, его можно выключить.
 
 | Серверы | Аккаунты |
 |---|---|
 | ![Серверы](docs/screenshot-servers.png) | ![Аккаунты](docs/screenshot-accounts.png) |
+
+![Сборки и скрипты](docs/screenshot-builds.png)
 
 ## Сборка
 Нужны [Rust](https://rustup.rs/), Node.js 20+ и Visual Studio Build Tools с C++ и Windows SDK.
@@ -42,13 +47,18 @@ npx tauri dev                 # разработка
 | `src-tauri/src/launch.rs` | ключи запуска, реестр SA-MP, закрытие игры |
 | `src-tauri/src/updater.rs` | проверка и докачка файлов игры |
 | `src-tauri/src/credentials.rs` | пароли в Диспетчере учётных данных Windows |
-| `src-tauri/src/news.rs` | статьи arz-wiki.com и официальные новости |
+| `src-tauri/src/news.rs` | статьи arz-wiki.com, официальные новости, баннер |
+| `src-tauri/src/scripts.rs` | сверка скриптов moonloader с каталогом сайта |
 | `src-tauri/src/self_update.rs` | автообновление, подпись ed25519 |
 | `src-tauri/examples/sign.rs` | подпись релиза |
 | `docs/site/arz-launcher-feed.php` | эндпоинт ленты для WordPress (необязателен) |
 
 Ключи запуска: `--mini` / `--full`, `--tab servers|news|official|accounts|files|settings`, `--update` — тихо обновиться.
-Для проверки переменные `ARZ_LAUNCHER_SERVERS`, `ARZ_LAUNCHER_FEED`, `ARZ_LAUNCHER_UPDATE` подменяют адреса.
+Для проверки переменные `ARZ_LAUNCHER_SERVERS`, `ARZ_LAUNCHER_FEED`, `ARZ_LAUNCHER_BANNER`, `ARZ_LAUNCHER_UPDATE` подменяют адреса.
+
+## Баннер
+Блок в правой панели берёт список из файла [`banner.json`](banner.json) в ветке `main`, новая версия лаунчера для смены баннера не нужна.
+Поля: `image` — картинка 600×220 (https), `url` — ссылка (https), `title` и `text` — если картинки нет, `ad: true` — пометка «реклама», `off: true` — выключить. Несколько баннеров сменяются раз в 20 секунд.
 
 ## Выпуск версии
 1. Поднять версию в `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` и собрать.

@@ -1,6 +1,7 @@
 mod credentials;
 mod launch;
 mod news;
+mod scripts;
 mod self_update;
 mod servers;
 mod settings;
@@ -8,7 +9,7 @@ mod updater;
 #[cfg(test)]
 mod tests;
 
-use settings::{Account, Settings, SettingsState};
+use settings::{same_dir, Account, Build, Settings, SettingsState};
 use std::path::Path;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
@@ -18,6 +19,21 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow};
 struct Net(reqwest::Client);
 /// Кеш манифеста: (адрес CDN + вариант текстур, список файлов).
 struct ManifestCache(Mutex<Option<(String, Vec<updater::Entry>)>>);
+/// Ссылки из загруженных баннеров: открыть можно только их.
+struct AdUrls(Mutex<Vec<String>>);
+
+fn new_id() -> String {
+    format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis())
+}
+
+/// Старые настройки знали одну папку игры — делаем из неё первую сборку.
+fn ensure_builds(s: &mut Settings) -> bool {
+    if s.builds.is_empty() && !s.game_dir.trim().is_empty() {
+        s.builds.push(Build { id: new_id(), name: "Основная".into(), dir: s.game_dir.clone(), note: String::new() });
+        return true;
+    }
+    false
+}
 
 fn cur(st: &State<SettingsState>) -> Settings {
     st.data.lock().unwrap().clone()
@@ -33,6 +49,10 @@ fn get_settings(st: State<SettingsState>) -> Settings {
             let _ = st.save(&s);
         }
     }
+    if ensure_builds(&mut s) {
+        *st.data.lock().unwrap() = s.clone();
+        let _ = st.save(&s);
+    }
     s
 }
 
@@ -40,7 +60,16 @@ fn get_settings(st: State<SettingsState>) -> Settings {
 fn save_settings(st: State<SettingsState>, settings: Settings) -> Result<(), String> {
     let mut s = settings;
     // Аккаунты меняются только своими командами — не даём интерфейсу их затереть.
-    s.accounts = st.data.lock().unwrap().accounts.clone();
+    let old = cur(&st);
+    s.accounts = old.accounts;
+    s.builds = old.builds;
+    // папку поменяли в настройках — это папка активной сборки
+    if !same_dir(&old.game_dir, &s.game_dir) && !s.builds.iter().any(|b| same_dir(&b.dir, &s.game_dir)) {
+        if let Some(b) = s.builds.iter_mut().find(|b| same_dir(&b.dir, &old.game_dir)) {
+            b.dir = s.game_dir.clone();
+        }
+    }
+    ensure_builds(&mut s);
     st.save(&s)?;
     *st.data.lock().unwrap() = s;
     Ok(())
@@ -109,7 +138,7 @@ fn account_save(st: State<SettingsState>, mut account: Account, password: Option
         return Err("Укажите ник".into());
     }
     if account.id.is_empty() {
-        account.id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
+        account.id = new_id();
     }
     if let Some(p) = password.filter(|p| !p.is_empty()) {
         credentials::save(&account.id, &account.nick, &p)?;
@@ -143,6 +172,187 @@ fn account_password(id: String) -> Result<Option<String>, String> {
     credentials::read(&id)
 }
 
+// ---------- сборки игры ----------
+#[tauri::command]
+fn build_save(st: State<SettingsState>, mut build: Build) -> Result<Settings, String> {
+    build.name = build.name.trim().to_string();
+    build.dir = build.dir.trim().to_string();
+    if build.name.is_empty() {
+        return Err("Дайте сборке название, например «Зимняя»".into());
+    }
+    if !Path::new(&build.dir).join("gta_sa.exe").exists() {
+        return Err("В этой папке нет gta_sa.exe. Выберите папку, где лежит игра.".into());
+    }
+    let mut s = cur(&st);
+    if s.builds.iter().any(|b| b.id != build.id && same_dir(&b.dir, &build.dir)) {
+        return Err("Эта папка уже добавлена как другая сборка".into());
+    }
+    if build.id.is_empty() {
+        build.id = new_id();
+        if s.builds.is_empty() || s.game_dir.trim().is_empty() {
+            s.game_dir = build.dir.clone();
+        }
+        s.builds.push(build);
+    } else if let Some(b) = s.builds.iter_mut().find(|b| b.id == build.id) {
+        if same_dir(&b.dir, &s.game_dir) {
+            s.game_dir = build.dir.clone();
+        }
+        *b = build;
+    }
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s.clone();
+    Ok(s)
+}
+
+/// Убирает сборку из списка. Файлы на диске не трогает.
+#[tauri::command]
+fn build_delete(st: State<SettingsState>, id: String) -> Result<Settings, String> {
+    let mut s = cur(&st);
+    let was_active = s.builds.iter().any(|b| b.id == id && same_dir(&b.dir, &s.game_dir));
+    s.builds.retain(|b| b.id != id);
+    if was_active {
+        s.game_dir = s.builds.first().map(|b| b.dir.clone()).unwrap_or_default();
+    }
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s.clone();
+    Ok(s)
+}
+
+#[tauri::command]
+fn build_use(st: State<SettingsState>, id: String) -> Result<Settings, String> {
+    let mut s = cur(&st);
+    let b = s.builds.iter().find(|b| b.id == id).ok_or("Сборка не найдена")?;
+    s.game_dir = b.dir.clone();
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s.clone();
+    Ok(s)
+}
+
+/// Папка для проверки файлов: активная или одна из сохранённых сборок (чужие пути не принимаем).
+fn work_dir(s: &Settings, dir: &Option<String>) -> Result<std::path::PathBuf, String> {
+    match dir {
+        None => Ok(launch::game_exe(s)?.parent().unwrap().to_path_buf()),
+        Some(d) => {
+            let b = s.builds.iter().find(|b| same_dir(&b.dir, d)).ok_or("Такой сборки нет в списке")?;
+            let p = Path::new(b.dir.trim());
+            if !p.join("gta_sa.exe").exists() {
+                return Err(format!("В папке {} нет gta_sa.exe", p.display()));
+            }
+            Ok(p.to_path_buf())
+        }
+    }
+}
+
+/// Сверяет скрипты moonloader каждой сборки с каталогом arz-wiki.com. Каталог хранится на диске сутки.
+#[derive(serde::Serialize)]
+struct BuildScripts {
+    dir: String,
+    error: String,
+    scripts: Vec<scripts::ScriptState>,
+}
+
+#[tauri::command]
+async fn check_scripts(app: AppHandle, st: State<'_, SettingsState>, net: State<'_, Net>, force: bool) -> Result<Vec<BuildScripts>, String> {
+    let s = cur(&st);
+    let cache = app.path().app_config_dir().map_err(|e| e.to_string())?.join("scripts-catalog.json");
+    let fresh = std::fs::metadata(&cache).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() < 24 * 3600).unwrap_or(false);
+    let cached: Option<Vec<news::Item>> = std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let catalog = match (fresh && !force, cached) {
+        (true, Some(c)) if !c.is_empty() => c,
+        (_, old) => match news::scripts_catalog(&net.0).await {
+            Ok(c) if !c.is_empty() => {
+                let _ = std::fs::write(&cache, serde_json::to_vec(&c).unwrap_or_default());
+                c
+            }
+            Ok(_) | Err(_) if old.as_ref().map(|o| !o.is_empty()).unwrap_or(false) => old.unwrap(),
+            Ok(_) => return Err("Каталог скриптов на сайте пуст".into()),
+            Err(e) => {
+                eprintln!("каталог скриптов: {e}");
+                return Err("Каталог скриптов arz-wiki.com сейчас недоступен. Проверьте интернет и попробуйте через минуту.".into());
+            }
+        },
+    };
+    Ok(s.builds.iter().map(|b| match scripts::scan_local(Path::new(b.dir.trim())) {
+        Ok(l) => BuildScripts { dir: b.dir.clone(), error: String::new(), scripts: scripts::compare(&l, &catalog) },
+        Err(e) => BuildScripts { dir: b.dir.clone(), error: e, scripts: vec![] },
+    }).collect())
+}
+
+// ---------- баннер ----------
+#[tauri::command]
+async fn get_banners(net: State<'_, Net>, ads: State<'_, AdUrls>) -> Result<Vec<news::Banner>, String> {
+    let list = news::fetch_banners(&net.0).await;
+    *ads.0.lock().unwrap() = list.iter().map(|b| b.url.clone()).collect();
+    Ok(list)
+}
+
+#[tauri::command]
+fn open_ad(app: AppHandle, ads: State<AdUrls>, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !ads.0.lock().unwrap().contains(&url) {
+        return Err("Ссылка не из списка баннеров".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+// ---------- напоминание о PayDay ----------
+const APP_ID: &str = "com.arzwiki.launcher";
+
+/// Чтобы Windows показывала уведомления с нашим названием и иконкой, а не от имени PowerShell.
+fn register_toast_app(icon_dir: &Path) {
+    let icon = icon_dir.join("toast-icon.png");
+    if !icon.exists() {
+        let _ = std::fs::create_dir_all(icon_dir);
+        let _ = std::fs::write(&icon, include_bytes!("../icons/128x128.png"));
+    }
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    if let Ok((k, _)) = hkcu.create_subkey(format!("Software\\Classes\\AppUserModelId\\{APP_ID}")) {
+        let _ = k.set_value("DisplayName", &"arz-wiki launcher".to_string());
+        let _ = k.set_value("IconUri", &icon.to_string_lossy().to_string());
+    }
+}
+
+fn notify(app: &AppHandle, title: &str, body: &str) -> Result<(), String> {
+    use tauri_plugin_notification::NotificationExt;
+    app.notification().builder().title(title).body(body).show().map_err(|e| e.to_string())
+}
+
+fn local_hour_minute() -> (u16, u16) {
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    (t.wHour, t.wMinute)
+}
+
+/// PayDay приходит в начале каждого часа. В :55 напоминаем, если это включено и игра не запущена.
+fn payday_watch(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut done_hour = u16::MAX;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            let on = app.state::<SettingsState>().data.lock().unwrap().payday_notify;
+            let (h, m) = local_hour_minute();
+            if on && m == 55 && h != done_hour {
+                done_hour = h;
+                if launch::game_count() == 0 {
+                    let _ = notify(&app, "До PayDay 5 минут", "Зайдите в игру, чтобы не пропустить зарплату.");
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn payday_notify_set(app: AppHandle, st: State<SettingsState>, on: bool) -> Result<(), String> {
+    let mut s = cur(&st);
+    s.payday_notify = on;
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s;
+    if on {
+        notify(&app, "Напоминание о PayDay включено", "За 5 минут до PayDay придёт такое уведомление. Лаунчер должен быть открыт или свёрнут в трей.")?;
+    }
+    Ok(())
+}
+
 async fn get_manifest(net: &Net, cache: &ManifestCache, s: &Settings) -> Result<(String, Vec<updater::Entry>), String> {
     let base = updater::cdn_base(s.cdn, s.opt("test_branch"));
     let variant = if s.opt("new_textures") { "future" } else { "default" };
@@ -158,13 +368,13 @@ async fn get_manifest(net: &Net, cache: &ManifestCache, s: &Settings) -> Result<
 }
 
 #[tauri::command]
-async fn check_files(app: AppHandle, st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, only_base: bool) -> Result<updater::ScanReport, String> {
+async fn check_files(app: AppHandle, st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, only_base: bool, dir: Option<String>) -> Result<updater::ScanReport, String> {
     let s = cur(&st);
-    let exe = launch::game_exe(&s)?;
-    let dir = exe.parent().unwrap().to_path_buf();
+    let tag = dir.clone().unwrap_or_default();
+    let dir = work_dir(&s, &dir)?;
     let (base, list) = get_manifest(&net, &cache, &s).await?;
     tokio::task::spawn_blocking(move || {
-        let emit = |p: updater::Progress| { let _ = app.emit("upd-progress", p); };
+        let emit = |mut p: updater::Progress| { p.tag = tag.clone(); let _ = app.emit("upd-progress", p); };
         updater::scan(&emit, &dir, &list, only_base, &base)
     })
         .await
@@ -172,12 +382,12 @@ async fn check_files(app: AppHandle, st: State<'_, SettingsState>, net: State<'_
 }
 
 #[tauri::command]
-async fn download_files(app: AppHandle, st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, paths: Vec<String>) -> Result<u32, String> {
+async fn download_files(app: AppHandle, st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, paths: Vec<String>, dir: Option<String>) -> Result<u32, String> {
     let s = cur(&st);
-    let exe = launch::game_exe(&s)?;
-    let dir = exe.parent().unwrap().to_path_buf();
+    let tag = dir.clone().unwrap_or_default();
+    let dir = work_dir(&s, &dir)?;
     let (base, list) = get_manifest(&net, &cache, &s).await?;
-    let emit = move |p: updater::Progress| { let _ = app.emit("upd-progress", p); };
+    let emit = move |mut p: updater::Progress| { p.tag = tag.clone(); let _ = app.emit("upd-progress", p); };
     updater::download(&emit, &net.0, &base, &dir, &list, &paths).await
 }
 
@@ -244,7 +454,7 @@ fn apply_mode(w: &WebviewWindow, mode: &str) {
     } else {
         let _ = w.set_resizable(true);
         let _ = w.set_min_size(Some(LogicalSize::new(980.0, 620.0)));
-        let _ = w.set_size(LogicalSize::new(1180.0, 720.0));
+        let _ = w.set_size(LogicalSize::new(1180.0, 760.0));
     }
     let _ = w.center();
 }
@@ -283,6 +493,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             self_update::cleanup();
@@ -306,6 +517,11 @@ pub fn run() {
                 .build()?;
             app.manage(Net(client));
             app.manage(ManifestCache(Mutex::new(None)));
+            app.manage(AdUrls(Mutex::new(vec![])));
+            register_toast_app(&dir);
+            if !silent_update {
+                payday_watch(app.handle().clone());
+            }
             if silent_update {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -363,6 +579,13 @@ pub fn run() {
             set_mode,
             win_action,
             app_version,
+            build_save,
+            build_delete,
+            build_use,
+            check_scripts,
+            get_banners,
+            open_ad,
+            payday_notify_set,
             start_tab
         ])
         .run(tauri::generate_context!())

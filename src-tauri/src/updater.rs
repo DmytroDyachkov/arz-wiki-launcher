@@ -45,6 +45,8 @@ pub struct Progress {
     pub done: u64,
     pub total: u64,
     pub file: String,
+    /// Метка сборки, чтобы интерфейс понял, чей это прогресс.
+    pub tag: String,
 }
 
 fn walk(node: &Value, prefix: &str, variant: &str, out: &mut Vec<Entry>) {
@@ -126,7 +128,7 @@ pub fn scan(emit: &(dyn Fn(Progress) + Sync), game_dir: &Path, entries: &[Entry]
     let mut ok = 0;
     for (i, e) in list.iter().enumerate() {
         if i % 25 == 0 {
-            emit(Progress { stage: "scan".into(), done: i as u64, total: total as u64, file: e.path.clone() });
+            emit(Progress { stage: "scan".into(), done: i as u64, total: total as u64, file: e.path.clone(), tag: String::new() });
         }
         let p: PathBuf = game_dir.join(e.path.replace('/', "\\"));
         let reason = match std::fs::metadata(&p) {
@@ -153,7 +155,7 @@ pub fn scan(emit: &(dyn Fn(Progress) + Sync), game_dir: &Path, entries: &[Entry]
             Some(r) => changed.push(Changed { path: e.path.clone(), size: e.size, reason: r.into() }),
         }
     }
-    emit(Progress { stage: "scan".into(), done: total as u64, total: total as u64, file: String::new() });
+    emit(Progress { stage: "scan".into(), done: total as u64, total: total as u64, file: String::new(), tag: String::new() });
     let download_bytes = changed.iter().map(|c| c.size).sum();
     ScanReport { cdn: cdn.to_string(), total, ok, changed, download_bytes }
 }
@@ -189,7 +191,7 @@ pub async fn download(
             h.update(&chunk);
             std::io::Write::write_all(&mut f, &chunk).map_err(|x| x.to_string())?;
             done += chunk.len() as u64;
-            emit(Progress { stage: "download".into(), done, total, file: e.path.clone() });
+            emit(Progress { stage: "download".into(), done, total, file: e.path.clone(), tag: String::new() });
         }
         drop(f);
         let got = hex::encode(h.finalize());

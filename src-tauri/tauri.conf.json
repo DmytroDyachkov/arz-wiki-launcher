@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "arz-wiki launcher",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "com.arzwiki.launcher",
   "build": {
     "frontendDist": "../src"
@@ -13,7 +13,7 @@
         "label": "main",
         "title": "arz-wiki launcher — кастомный лаунчер Arizona RP",
         "width": 1180,
-        "height": 720,
+        "height": 760,
         "minWidth": 980,
         "minHeight": 620,
         "decorations": false,

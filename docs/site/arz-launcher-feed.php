@@ -71,7 +71,7 @@ function arz_launcher_feed_build() {
         'background' => get_option('arz_launcher_background', ''),
         // Сезонная тема: auto — снег с декабря по февраль, snow — всегда, none — выключить.
         'theme'     => get_option('arz_launcher_theme', 'auto'),
-        'banner'    => ['text' => 'Подпишись на @arizona_wiki', 'url' => 'https://t.me/arizona_wiki'],
+        'banner'    => ['text' => 'Чат ARZ WIKI в Telegram', 'url' => 'https://t.me/arizona_wiki_chat'],
     ];
 }
 
