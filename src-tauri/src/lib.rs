@@ -1,4 +1,5 @@
 mod credentials;
+mod extras;
 mod launch;
 mod news;
 mod scripts;
@@ -19,6 +20,8 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow};
 struct Net(reqwest::Client);
 /// Кеш манифеста: (адрес CDN + вариант текстур, список файлов).
 struct ManifestCache(Mutex<Option<(String, Vec<updater::Entry>)>>);
+/// Флаг отмены копирования сборки и признак, что копирование идёт.
+struct CopyState { cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, busy: std::sync::Arc<std::sync::atomic::AtomicBool> }
 /// Ссылки из загруженных баннеров: открыть можно только их.
 struct AdUrls(Mutex<Vec<String>>);
 
@@ -29,7 +32,7 @@ fn new_id() -> String {
 /// Старые настройки знали одну папку игры — делаем из неё первую сборку.
 fn ensure_builds(s: &mut Settings) -> bool {
     if s.builds.is_empty() && !s.game_dir.trim().is_empty() {
-        s.builds.push(Build { id: new_id(), name: "Основная".into(), dir: s.game_dir.clone(), note: String::new() });
+        s.builds.push(Build { id: new_id(), name: "Основная".into(), dir: s.game_dir.clone(), ..Default::default() });
         return true;
     }
     false
@@ -241,6 +244,121 @@ fn work_dir(s: &Settings, dir: &Option<String>) -> Result<std::path::PathBuf, St
             Ok(p.to_path_buf())
         }
     }
+}
+
+/// Копия сборки: новая папка <parent>\<название>, потом она появляется в списке сборок.
+#[tauri::command]
+async fn build_copy(app: AppHandle, st: State<'_, SettingsState>, cs: State<'_, CopyState>, id: String, name: String, parent: String, note: String) -> Result<Settings, String> {
+    use std::sync::atomic::Ordering;
+    let folder = extras::folder_name(&name);
+    if folder.is_empty() {
+        return Err("Дайте копии название, например «Зимняя»".into());
+    }
+    let s = cur(&st);
+    let from = s.builds.iter().find(|b| b.id == id).ok_or("Сборка не найдена")?.clone();
+    let src = from.dir.trim().to_string();
+    let dst = Path::new(parent.trim()).join(&folder);
+    if cs.busy.swap(true, Ordering::SeqCst) {
+        return Err("Уже идёт копирование другой сборки".into());
+    }
+    cs.cancel.store(false, Ordering::SeqCst);
+    let (cancel, to) = (cs.cancel.clone(), dst.clone());
+    let r = tokio::task::spawn_blocking(move || {
+        let emit = |done: u64, total: u64, file: &str| { let _ = app.emit("copy-progress", (done, total, file.to_string())); };
+        extras::copy_build(Path::new(&src), &to, &cancel, &emit)
+    }).await;
+    cs.busy.store(false, Ordering::SeqCst);
+    r.map_err(|e| e.to_string())??;
+    let mut s = cur(&st);
+    s.builds.push(Build { id: new_id(), name: name.trim().into(), dir: dst.to_string_lossy().to_string(), note, parent: from.name });
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s.clone();
+    Ok(s)
+}
+
+/// Открывает в проводнике папку moonloader сборки (если её нет — папку игры).
+#[tauri::command]
+fn build_open_dir(app: AppHandle, st: State<SettingsState>, id: String) -> Result<bool, String> {
+    use tauri_plugin_opener::OpenerExt;
+    let s = cur(&st);
+    let dir = Path::new(s.builds.iter().find(|b| b.id == id).ok_or("Сборка не найдена")?.dir.trim()).to_path_buf();
+    let ml = dir.join("moonloader");
+    let (p, found) = if ml.is_dir() { (ml, true) } else { (dir, false) };
+    app.opener().open_path(p.to_string_lossy().to_string(), None::<&str>).map_err(|e| e.to_string())?;
+    Ok(found)
+}
+
+#[tauri::command]
+fn build_copy_cancel(cs: State<CopyState>) {
+    cs.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+// ---------- скрипты: вкл/выкл и установка скачанного файла ----------
+#[tauri::command]
+fn script_toggle(st: State<SettingsState>, dir: String, file: String, on: bool) -> Result<(), String> {
+    extras::script_toggle(&work_dir(&cur(&st), &Some(dir))?, &file, on)
+}
+
+#[tauri::command]
+fn script_downloads(app: AppHandle, since: u64) -> Result<Vec<extras::Found>, String> {
+    let d = app.path().download_dir().map_err(|e| e.to_string())?;
+    Ok(extras::new_downloads(&d, since))
+}
+
+#[tauri::command]
+fn script_package(path: String) -> Result<Vec<String>, String> {
+    extras::package_files(Path::new(&path))
+}
+
+#[tauri::command]
+fn script_install(st: State<SettingsState>, dir: String, file: String, path: String) -> Result<extras::Installed, String> {
+    if launch::game_count() > 0 {
+        return Err("Сначала закройте игру: пока она запущена, скрипты менять нельзя.".into());
+    }
+    extras::install_script(&work_dir(&cur(&st), &Some(dir))?, &file, Path::new(&path), &new_id())
+}
+
+#[tauri::command]
+async fn get_tools(net: State<'_, Net>) -> Result<Vec<news::Item>, String> {
+    news::tools(&net.0).await
+}
+
+#[tauri::command]
+async fn diagnose(st: State<'_, SettingsState>) -> Result<Vec<extras::Check>, String> {
+    let dir = cur(&st).game_dir;
+    tokio::task::spawn_blocking(move || extras::diagnose(&dir, launch::game_count())).await.map_err(|e| e.to_string())
+}
+
+// ---------- скриншоты ----------
+fn shots_dirs(app: &AppHandle, st: &State<SettingsState>) -> Vec<std::path::PathBuf> {
+    let b: Vec<String> = cur(st).builds.into_iter().map(|b| b.dir).collect();
+    extras::shot_dirs(app.path().document_dir().ok(), &b)
+}
+
+#[tauri::command]
+fn get_shots(app: AppHandle, st: State<SettingsState>) -> Vec<extras::Shot> {
+    let dirs = shots_dirs(&app, &st);
+    for d in &dirs {
+        let _ = app.asset_protocol_scope().allow_directory(d, false);
+    }
+    extras::list_shots(&dirs)
+}
+
+/// Открывает проводник на снимке (только из папок скриншотов).
+#[tauri::command]
+fn show_shot(app: AppHandle, st: State<SettingsState>, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let p = Path::new(&path);
+    if !shots_dirs(&app, &st).iter().any(|d| p.parent() == Some(d.as_path())) {
+        return Err("Файл не из папки скриншотов".into());
+    }
+    app.opener().reveal_item_in_dir(p).map_err(|e| e.to_string())
+}
+
+/// Уведомление Windows о начале x2/x4 PayDay на выбранном сервере.
+#[tauri::command]
+fn win_notify(app: AppHandle, title: String, body: String) -> Result<(), String> {
+    notify(&app, &title, &body)
 }
 
 /// Сверяет скрипты moonloader каждой сборки с каталогом arz-wiki.com. Каталог хранится на диске сутки.
@@ -518,6 +636,7 @@ pub fn run() {
             app.manage(Net(client));
             app.manage(ManifestCache(Mutex::new(None)));
             app.manage(AdUrls(Mutex::new(vec![])));
+            app.manage(CopyState { cancel: Default::default(), busy: Default::default() });
             register_toast_app(&dir);
             if !silent_update {
                 payday_watch(app.handle().clone());
@@ -582,6 +701,18 @@ pub fn run() {
             build_save,
             build_delete,
             build_use,
+            build_copy,
+            build_copy_cancel,
+            build_open_dir,
+            script_toggle,
+            script_downloads,
+            script_package,
+            script_install,
+            get_tools,
+            diagnose,
+            get_shots,
+            show_shot,
+            win_notify,
             check_scripts,
             get_banners,
             open_ad,

@@ -10,6 +10,8 @@ pub struct LocalScript {
     pub file: String,
     pub name: String,
     pub version: String,
+    /// Отключён: файл лежит как «имя.lua.off».
+    pub off: bool,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -22,10 +24,11 @@ pub struct ScriptState {
     pub status: String,
     pub title: String,
     pub url: String,
+    pub off: bool,
 }
 
 /// Скрипты часто сохранены в Windows-1251, а не в UTF-8.
-fn decode(b: &[u8]) -> String {
+pub fn decode(b: &[u8]) -> String {
     let lossy = String::from_utf8_lossy(b);
     if lossy.matches('\u{FFFD}').count() <= 2 {
         return lossy.into_owned();
@@ -147,11 +150,13 @@ pub fn scan_local(game_dir: &Path) -> Result<Vec<LocalScript>, String> {
     let mut out = vec![];
     for e in rd.flatten().take(2000) {
         let p = e.path();
-        let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+        let full = p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_string();
+        let off = full.to_lowercase().ends_with(".off");
+        let file = if off { full[..full.len() - 4].to_string() } else { full };
+        let ext = file.rsplit_once('.').map(|x| x.1.to_lowercase()).unwrap_or_default();
         if !p.is_file() || (ext != "lua" && ext != "luac") {
             continue;
         }
-        let file = p.file_name().and_then(|x| x.to_str()).unwrap_or("").to_string();
         let (mut name, mut version) = (String::new(), String::new());
         if ext == "lua" {
             if let Ok(mut f) = std::fs::File::open(&p) {
@@ -162,7 +167,7 @@ pub fn scan_local(game_dir: &Path) -> Result<Vec<LocalScript>, String> {
                 version = call_arg(&text, "script_version");
             }
         }
-        out.push(LocalScript { file, name, version });
+        out.push(LocalScript { file, name, version, off });
     }
     out.sort_by(|a, b| a.file.to_lowercase().cmp(&b.file.to_lowercase()));
     Ok(out)
@@ -212,14 +217,14 @@ pub fn compare(local: &[LocalScript], catalog: &[Item]) -> Vec<ScriptState> {
             let local_ver = if l.version.is_empty() { ver_in(stem) } else { l.version.clone() };
             let name = if l.name.is_empty() { stem.to_string() } else { l.name.clone() };
             match best {
-                None => ScriptState { file: l.file.clone(), name, local: local_ver, status: "nosite".into(), ..Default::default() },
+                None => ScriptState { file: l.file.clone(), name, local: local_ver, status: "nosite".into(), off: l.off, ..Default::default() },
                 Some((_, s)) => {
                     let status = match newer(&s.version, &local_ver) {
                         Some(true) => "update",
                         Some(false) => "ok",
                         None => "noversion",
                     };
-                    ScriptState { file: l.file.clone(), name, local: local_ver, site: s.version.clone(), status: status.into(), title: s.item.title.clone(), url: s.item.url.clone() }
+                    ScriptState { file: l.file.clone(), name, local: local_ver, site: s.version.clone(), status: status.into(), title: s.item.title.clone(), url: s.item.url.clone(), off: l.off }
                 }
             }
         })

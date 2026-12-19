@@ -23,6 +23,8 @@ pub struct Build {
     pub name: String,
     pub dir: String,
     pub note: String,
+    /// Название сборки, от которой сделан форк.
+    pub parent: String,
 }
 
 pub fn same_dir(a: &str, b: &str) -> bool {

@@ -10,7 +10,7 @@
     "dialog:allow-open",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://arz-wiki.com/*" }, { "url": "https://t.me/*" }, { "url": "https://arizona-rp.com/*" }, { "url": "https://github.com/DmytroDyachkov/arz-wiki-launcher*" }]
+      "allow": [{ "url": "https://arz-wiki.com/*" }, { "url": "https://t.me/*" }, { "url": "https://arizona-rp.com/*" }, { "url": "https://aka.ms/vs/*" }, { "url": "https://www.microsoft.com/download/*" }, { "url": "https://github.com/DmytroDyachkov/arz-wiki-launcher*" }]
     },
     "core:window:allow-start-dragging"
   ]

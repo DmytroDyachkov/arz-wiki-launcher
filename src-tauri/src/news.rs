@@ -138,6 +138,11 @@ pub async fn fetch(client: &reqwest::Client) -> Feed {
     Feed { news: a.unwrap_or_default(), scripts: s.unwrap_or_default(), source: ARTICLES.into(), error, ..Default::default() }
 }
 
+/// Инструменты и калькуляторы Arizona RP — рубрика «Инструменты» на сайте.
+pub async fn tools(client: &reqwest::Client) -> Result<Vec<Item>, String> {
+    page_cards(client, "https://arz-wiki.com/arz-rp/cat_articles/tools/", "arz-pc").await
+}
+
 /// Страница каталога с повтором: сайт отвечает 429, если спрашивать слишком часто.
 async fn page_cards_retry(client: &reqwest::Client, url: &str, class: &str) -> Result<Vec<Item>, String> {
     let mut last = String::new();

@@ -126,6 +126,7 @@ async function loadSettings() {
   $('#ui-photo').checked = ui.get('photo', true);
   $('#ui-snow').checked = ui.get('snow', true);
   $('#ui-payday').checked = !!s.payday_notify;
+  $('#ui-promo').checked = ui.get('promoNotify', false);
   drawFoot();
   renderBuilds();
   $('#mini-nick').value = s.nick || '';
@@ -263,6 +264,14 @@ function renderPromos() {
   const sel = state.selected && promosOf(state.selected).find((p) => p.cls === 'pd');
   $('#payday-x').hidden = !sel;
   if (sel) $('#payday-x').textContent = sel.t.split(' ')[0];
+  // уведомление Windows о множителе на выбранном сервере — раз в день на акцию
+  if (sel && ui.get('promoNotify', false)) {
+    const k = 'arzPdX.' + state.selected.number, v = sel.k + dayKey();
+    if (localStorage.getItem(k) !== v) {
+      localStorage.setItem(k, v);
+      invoke('win_notify', { title: `${sel.t} на ${state.selected.name}`, body: 'Акция идёт прямо сейчас — самое время зайти в игру.' }).catch(() => {});
+    }
+  }
   // уведомляем только о новых акциях
   const key = list.map((p) => p.k).sort().join(','), was = localStorage.getItem('arzPromo') || '';
   if (key !== was) {
@@ -594,20 +603,50 @@ function renderBuilds() {
   $('#build-list').innerHTML = l.length ? l.map((b) => `
     <li class="acc">
       ${buildIc(b)}
-      <div class="acc-info"><b>${esc(b.name)}${act && act.id === b.id ? ' <span class="news-tag new">активна</span>' : ''}</b><span class="muted small" title="${esc(b.dir)}">${esc(b.dir)}</span></div>
+      <div class="acc-info"><b>${esc(b.name)}${act && act.id === b.id ? ' <span class="news-tag new">активна</span>' : ''}</b><span class="muted small" title="${esc(b.dir)}">${b.parent ? `форк от «${esc(b.parent)}» · ` : ''}${esc(b.dir)}</span></div>
       ${act && act.id === b.id ? '' : `<button class="btn btn-accent" data-b-use="${esc(b.id)}">Выбрать</button>`}
+      <button class="btn" data-b-ml="${esc(b.id)}" title="Открыть папку moonloader этой сборки — сюда кладут Lua-скрипты">moonloader</button>
+      <button class="btn" data-b-fork="${esc(b.id)}" title="Сделать копию этой сборки в новой папке. Потом меняйте в копии моды и скрипты, исходная не пострадает">Форк</button>
       <button class="btn" data-b-edit="${esc(b.id)}">Изменить</button>
       <button class="btn" data-b-del="${esc(b.id)}" title="Убрать из списка. Файлы игры останутся на диске">✕</button>
       ${b.note ? `<div class="acc-note">${esc(b.note)}</div>` : ''}
     </li>`).join('') : '<li class="acc-empty"><b>＋</b>Сборок пока нет.<br>Укажите справа название и папку с игрой.</li>';
 }
-function buildForm(b) {
-  $('#build-id').value = b ? b.id : '';
-  $('#build-nm').value = b ? b.name : '';
-  $('#build-dir').value = b ? b.dir : '';
-  $('#build-note').value = b ? b.note : '';
-  $('#build-form-title').textContent = b ? 'Изменить сборку' : 'Новая сборка';
+const parentDir = (d) => String(d || '').trim().replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '');
+function buildForm(b, fork) {
+  state.forkOf = fork ? b : null;
+  $('#build-id').value = b && !fork ? b.id : '';
+  $('#build-nm').value = b && !fork ? b.name : '';
+  $('#build-dir').value = b ? (fork ? parentDir(b.dir) : b.dir) : '';
+  $('#build-note').value = b && !fork ? b.note : '';
+  $('#build-form-title').textContent = fork ? `Форк сборки «${b.name}»` : b ? 'Изменить сборку' : 'Новая сборка';
+  $('#build-dir-lbl').textContent = fork ? 'Где создать папку форка' : 'Папка с игрой (где gta_sa.exe)';
+  $('#build-save').textContent = fork ? 'Создать форк' : 'Сохранить';
+  if (fork) {
+    const f = $('#build-form'); f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash');
+    $('#build-nm').focus();
+    setStatus($('#build-status'), 'Дайте форку название. Лаунчер скопирует папку игры целиком — это несколько минут и столько же места на диске.');
+  }
 }
+if (T) T.event.listen('copy-progress', ({ payload: [done, total] }) => {
+  $('#copy-bar').style.width = (total ? done / total * 100 : 0).toFixed(1) + '%';
+  setStatus($('#build-status'), `Копирую: ${fmtMB(done)} из ${fmtMB(total)}`);
+});
+async function buildFork(src) {
+  const name = $('#build-nm').value.trim(), parent = $('#build-dir').value.trim(), st = $('#build-status');
+  if (!name) { setStatus(st, 'Дайте форку название, например «Зимняя».', 'err'); return; }
+  if (!parent) { setStatus(st, 'Выберите, где создать папку форка.', 'err'); return; }
+  $('#build-save').disabled = true; $('#copy-prog').hidden = false; $('#copy-cancel').hidden = false; $('#copy-bar').style.width = '0';
+  setStatus(st, 'Считаю файлы…');
+  try {
+    applyBuilds(await invoke('build_copy', { id: src.id, name, parent, note: $('#build-note').value.trim() }));
+    buildForm(null);
+    setStatus(st, `Форк «${name}» готов и добавлен в список.`, 'ok');
+    toast('build', 'ok', `Форк «${name}» готов`, `Копия сборки «${src.name}». Выберите её в списке, чтобы играть.`);
+  } catch (e) { setStatus(st, String(e), 'err'); }
+  $('#build-save').disabled = false; $('#copy-prog').hidden = true; $('#copy-cancel').hidden = true;
+}
+$('#copy-cancel').addEventListener('click', () => invoke('build_copy_cancel'));
 function buildAdd() {
   document.querySelector('.tab[data-tab="files"]').click();
   buildForm(null);
@@ -625,11 +664,13 @@ async function buildUse(id) {
 $('#build-add').addEventListener('click', buildAdd);
 $('#build-new').addEventListener('click', () => buildForm(null));
 $('#build-dir-pick').addEventListener('click', async () => {
-  const dir = await T.dialog.open({ directory: true, title: 'Папка с gta_sa.exe' });
+  const dir = await T.dialog.open({ directory: true, title: state.forkOf ? 'Где создать папку форка' : 'Папка с gta_sa.exe' });
   if (dir) $('#build-dir').value = dir;
 });
 $('#build-save').addEventListener('click', async () => {
-  const build = { id: $('#build-id').value, name: $('#build-nm').value, dir: $('#build-dir').value, note: $('#build-note').value.trim() };
+  if (state.forkOf) { buildFork(state.forkOf); return; }
+  const id = $('#build-id').value;
+  const build = { id, name: $('#build-nm').value, dir: $('#build-dir').value, note: $('#build-note').value.trim(), parent: ((state.settings.builds || []).find((b) => b.id === id) || {}).parent || '' };
   try {
     applyBuilds(await invoke('build_save', { build }));
     buildForm(null);
@@ -640,6 +681,8 @@ $('#build-list').addEventListener('click', async (e) => {
   const get = (k) => e.target.closest(`[data-b-${k}]`)?.getAttribute(`data-b-${k}`);
   let i;
   if ((i = get('use'))) buildUse(i);
+  else if ((i = get('ml'))) invoke('build_open_dir', { id: i }).then((ok) => { if (!ok) toast('ml', 'info', 'Папки moonloader нет', 'В этой сборке MoonLoader не установлен. Открыл папку игры.'); }).catch((err) => toast('ml', 'err', 'Папка не открылась', String(err)));
+  else if ((i = get('fork'))) buildForm(state.settings.builds.find((b) => b.id === i), true);
   else if ((i = get('edit'))) buildForm(state.settings.builds.find((b) => b.id === i));
   else if ((i = get('del'))) {
     if (!confirm('Убрать сборку из списка? Файлы игры останутся на диске.')) return;
@@ -734,13 +777,13 @@ async function checkScripts(manual) {
       const u = on.filter((s) => s.status === 'update').length;
       upd += u; found += on.length;
       return `<div class="scr-build"><div class="scr-head">${buildIc(b)}<b>${esc(b.name)}</b><span class="muted small">${r.error ? esc(r.error) : `скриптов: ${r.scripts.length} · на сайте найдено: ${on.length}${u ? ` · обновлений: ${u}` : ''}`}</span></div>
-        ${on.length ? `<ul class="scr-list">${on.map((s) => `<li class="${SCR[s.status][1]}" data-url="${esc(s.url)}" title="${esc(s.title)}">
-          <span class="scr-name">${esc(s.file)}</span><span class="scr-ver">у вас ${esc(s.local || '—')}</span><span class="scr-ver">на сайте ${esc(s.site || '—')}</span>
-          <span class="scr-tag">${SCR[s.status][0]}</span></li>`).join('')}</ul>` : ''}
-        ${off.length ? `<details class="scr-off"><summary>Нет в каталоге сайта: ${off.length}</summary><p>${off.map((s) => esc(s.file)).join(' · ')}</p></details>` : ''}</div>`;
+        ${on.length ? `<ul class="scr-list">${on.map((s) => `<li class="${SCR[s.status][1]}${s.off ? ' off' : ''}" data-dir="${esc(r.dir)}" data-file="${esc(s.file)}" data-page="${esc(s.url)}">
+          <span class="scr-name" data-url="${esc(s.url)}" title="${esc(s.title)}">${esc(s.file)}</span><span class="scr-ver">у вас ${esc(s.local || '—')}</span><span class="scr-ver">на сайте ${esc(s.site || '—')}</span>
+          ${s.status === 'update' ? '<button class="scr-tag scr-upd" data-s-upd title="Откроется страница скрипта. Скачайте файл — лаунчер сам поставит его в сборку">Обновить</button>' : `<span class="scr-tag">${SCR[s.status][0]}</span>`}${scrSwitch(s)}</li>`).join('')}</ul>` : ''}
+        ${off.length ? `<details class="scr-off"><summary>Нет в каталоге сайта: ${off.length}</summary><ul class="scr-list">${off.map((s) => `<li class="${s.off ? 'off' : ''}" data-dir="${esc(r.dir)}" data-file="${esc(s.file)}"><span class="scr-name">${esc(s.file)}</span>${scrSwitch(s)}</li>`).join('')}</ul></details>` : ''}</div>`;
     }).join('');
     $('#builds-new').hidden = !upd; $('#builds-new').textContent = upd;
-    setStatus(st, upd ? `Вышли новые версии: ${upd}. Нажмите на скрипт, чтобы открыть его страницу.` : found ? 'Новых версий не нашлось.' : 'В сборках нет скриптов из каталога сайта.', upd ? '' : 'ok');
+    setStatus(st, upd ? `Вышли новые версии: ${upd}. Нажмите «Обновить». Выключатель справа отключает скрипт, не удаляя его.` : found ? 'Новых версий не нашлось.' : 'В сборках нет скриптов из каталога сайта.', upd ? '' : 'ok');
     const key = 'arzScrUpd', was = +localStorage.getItem(key) || 0;
     if (upd && (manual || upd !== was)) toast('scr', 'info', `Обновления скриптов: ${upd}`, 'На arz-wiki.com вышли версии новее ваших.', { label: 'Показать', run: () => document.querySelector('.tab[data-tab="files"]').click() }, 10000);
     localStorage.setItem(key, upd);
@@ -748,6 +791,118 @@ async function checkScripts(manual) {
   $('#scr-check').disabled = false;
 }
 $('#scr-check').addEventListener('click', () => checkScripts(true));
+function scrSwitch(s) { return `<label class="switch" title="Включён. Снимите, чтобы MoonLoader не загружал скрипт"><input type="checkbox" data-s-tog ${s.off ? '' : 'checked'}><span></span></label>`; }
+$('#scr-out').addEventListener('change', async (e) => {
+  const t = e.target.closest('[data-s-tog]');
+  if (!t) return;
+  const li = t.closest('li');
+  try {
+    await invoke('script_toggle', { dir: li.dataset.dir, file: li.dataset.file, on: t.checked });
+    li.classList.toggle('off', !t.checked);
+    toast('scrtog', 'ok', t.checked ? 'Скрипт включён' : 'Скрипт выключен', `${li.dataset.file}. Заработает после перезапуска игры.`, null, 4000);
+  } catch (err) { t.checked = !t.checked; toast('scrtog', 'err', 'Не получилось', String(err)); }
+});
+$('#scr-out').addEventListener('click', (e) => { const u = e.target.closest('[data-s-upd]'); if (u) scriptUpdate(u.closest('li')); });
+// Сайт отдаёт файл после проверки «я не робот», поэтому скачивает игрок, а ставит лаунчер
+let scrWait = null;
+function scriptUpdate(li) {
+  const dir = li.dataset.dir, file = li.dataset.file, since = Date.now() - 2000, end = Date.now() + 10 * 60000;
+  clearInterval(scrWait);
+  openUrl(li.dataset.page);
+  toast('scrupd', 'info', `Скачайте новую версию ${file}`, 'Страница скрипта открылась в браузере. Нажмите там «Скачать» — лаунчер сам найдёт файл в «Загрузках» и поставит его в сборку.', { label: 'Отмена', run: () => clearInterval(scrWait) }, 0);
+  scrWait = setInterval(async () => {
+    if (Date.now() > end) { clearInterval(scrWait); toastHide('scrupd'); return; }
+    let f = [];
+    try { f = await invoke('script_downloads', { since }); } catch (e) { return; }
+    if (!f.length) return;
+    clearInterval(scrWait); toastHide('scrupd');
+    try {
+      const files = await invoke('script_package', { path: f[0].path });
+      const list = files.slice(0, 12).join(', ') + (files.length > 12 ? ` и ещё ${files.length - 12}` : '');
+      if (!confirm(`Установить «${f[0].name}» в сборку?\n\nВ папку moonloader попадут: ${list}\n\nСтарая версия сохранится в moonloader\\arz-wiki-backup. Настройки скрипта не тронем.`)) return;
+      const r = await invoke('script_install', { dir, file, path: f[0].path });
+      toast('scrupd', 'ok', `${file} обновлён`, `Файлов поставлено: ${r.files.length}. Старая версия лежит в moonloader\\arz-wiki-backup.`);
+      checkScripts(false);
+    } catch (err) { toast('scrupd', 'err', 'Скрипт не установлен', String(err), null, 0); }
+  }, 2000);
+}
+
+// ---------- инструменты сайта, проверка игры, скриншоты ----------
+async function loadTools() {
+  let l = [];
+  try { l = await invoke('get_tools'); } catch (e) {}
+  if (l.length) cache.set('tools', l); else { const c = cache.get('tools'); if (c) l = c.v; }
+  $('#tools-grid').innerHTML = l.length
+    ? l.map((n) => `<div class="news-card" data-url="${esc(n.url)}"><div class="news-cover">${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy">` : ''}</div>
+        <div class="news-body"><div class="news-title">${esc(n.title)}</div></div></div>`).join('')
+    : '<div class="muted">Инструменты не загрузились. <a data-url="https://arz-wiki.com/arz-rp/cat_articles/tools/">Открыть на сайте</a></div>';
+}
+const DIAG = { kill: 'Закрыть игру', files: 'Проверить файлы', build: 'Указать папку', scripts: 'К скриптам' };
+$('#diag-run').addEventListener('click', async () => {
+  const st = $('#diag-status');
+  setStatus(st, 'Проверяю…');
+  try {
+    const l = await invoke('diagnose');
+    if (l[0] && l[0].level !== 'bad') l.push({ level: 'info', title: 'Повреждённые файлы игры', text: 'Сверка с официальным CDN найдёт битые и лишние файлы и докачает нужные.', action: 'files' });
+    $('#diag-list').innerHTML = l.map((c) => `<li class="${esc(c.level)}"><i>${{ ok: '✓', warn: '!', bad: '✕', info: 'i' }[c.level] || 'i'}</i>
+      <div class="grow"><b>${esc(c.title)}</b><span>${esc(c.text)}</span></div>
+      ${c.action.startsWith('https://') ? `<button class="btn" data-url="${esc(c.action)}">Скачать ↗</button>` : c.action ? `<button class="btn" data-diag="${esc(c.action)}">${DIAG[c.action] || 'Открыть'}</button>` : ''}</li>`).join('');
+    const bad = l.filter((c) => c.level === 'bad').length, warn = l.filter((c) => c.level === 'warn').length;
+    setStatus(st, bad ? `Найдено проблем: ${bad}. Исправьте их и запустите игру.` : warn ? `Серьёзных проблем нет, замечаний: ${warn}.` : 'Проблем не нашлось. Если игра всё равно не запускается, проверьте файлы сборки.', bad ? 'err' : warn ? '' : 'ok');
+  } catch (e) { setStatus(st, String(e), 'err'); }
+});
+$('#diag-list').addEventListener('click', (e) => {
+  const a = e.target.closest('[data-diag]')?.dataset.diag;
+  if (a === 'kill') killGame($('#diag-status'));
+  else if (a === 'build') buildAdd();
+  else if (a) document.querySelector('.tab[data-tab="files"]').click();
+});
+let shots = [], shotsN = 0;
+function moreShots() {
+  const part = shots.slice(shotsN, shotsN + 18);
+  $('#shots').insertAdjacentHTML('beforeend', part.map((s) => `<button class="shot" data-shot="${esc(s.path)}" title="${esc(s.name)} — показать в папке">
+    <img src="${esc(T.core.convertFileSrc(s.path))}" alt="" loading="lazy"><span>${new Date(s.time).toLocaleDateString('ru')} ${clock(s.time)}</span></button>`).join(''));
+  shotsN += part.length;
+  $('#shots-more').hidden = shotsN >= shots.length;
+  setStatus($('#shots-status'), shots.length ? `Снимков: ${shots.length}. Нажмите на снимок, чтобы открыть его в папке.` : 'Снимков пока нет. В игре нажмите F8 — снимок появится здесь.');
+}
+async function loadShots() {
+  try { shots = await invoke('get_shots'); } catch (e) { shots = []; }
+  shotsN = 0; $('#shots').innerHTML = '';
+  moreShots();
+}
+$('#shots-more').addEventListener('click', moreShots);
+$('#shots').addEventListener('click', (e) => { const p = e.target.closest('[data-shot]')?.dataset.shot; if (p) invoke('show_shot', { path: p }).catch((err) => toast('shot', 'err', 'Не удалось открыть', String(err))); });
+document.querySelector('.tab[data-tab="tools"]').addEventListener('click', () => { loadShots(); });
+
+// ---------- что нового ----------
+const CHANGELOG = [
+  ['0.5.0', ['Раздел «Инструменты»: калькуляторы и таблицы arz-wiki.com, проверка «Игра не запускается?» и галерея скриншотов.', 'Форк сборки: копия папки игры одной кнопкой.', 'Скрипты: кнопка «Обновить» ставит скачанную версию сама, выключатель отключает скрипт без удаления.', 'Уведомление Windows о x2 и x4 PayDay на выбранном сервере (в настройках, изначально выключено).', 'Окно «Что нового» и история версий.']],
+  ['0.4.0', ['Сборки: несколько папок с игрой и переключение над кнопкой «Играть».', 'Обновление всех сборок одной кнопкой.', 'Проверка версий скриптов по каталогу arz-wiki.com.', 'Напоминание Windows за 5 минут до PayDay.', 'Адрес ссылки в углу при наведении, блок для баннера.']],
+  ['0.3.0', ['Цвета и логотип arz-wiki.com, новая иконка.', 'Логотипы серверов и отметки акций x2/x4 PayDay и доната.', 'Заметка к аккаунту на главном экране.', 'Автообновление лаунчера с проверкой подписи.']],
+];
+function modal(title, html) { $('#modal-title').textContent = title; $('#modal-body').innerHTML = html; $('#modal').hidden = false; }
+$('#modal-x').addEventListener('click', () => { $('#modal').hidden = true; });
+$('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') $('#modal').hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#modal').hidden = true; });
+function whatsNew(all, cur) {
+  const l = all ? CHANGELOG : CHANGELOG.slice(0, 1);
+  modal(all ? 'История версий' : `Что нового в версии ${l[0][0]}`, l.map(([v, items]) => `${all ? `<h3>Версия ${v}${v === cur ? ' <span class="news-tag new">у вас</span>' : ''}</h3>` : ''}<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`).join('')
+    + (all ? '' : '<div class="row gap modal-foot"><button class="btn" id="modal-all">История версий</button></div>'));
+  const b = $('#modal-all'); if (b) b.onclick = () => whatsNew(true, cur);
+}
+$('#whatsnew-open').addEventListener('click', async () => { drawer(false); whatsNew(true, await invoke('app_version')); });
+// после обновления один раз показываем, что изменилось
+async function autoWhatsNew() {
+  const v = await invoke('app_version');
+  if (localStorage.getItem('arzSeenVer') === v) return;
+  localStorage.setItem('arzSeenVer', v);
+  if (CHANGELOG[0][0] === v) whatsNew(false, v);
+}
+$('#ui-promo').addEventListener('change', (e) => {
+  ui.set('promoNotify', e.target.checked);
+  if (e.target.checked) toast('pdx', 'ok', 'Уведомления об акциях включены', 'Windows сообщит, когда на выбранном сервере начнётся x2 или x4 PayDay.', null, 5000);
+});
 
 // ---------- рекламный баннер ----------
 let adI = 0;
@@ -1065,11 +1220,16 @@ function drawHistory(servers) {
   loadOfficial().catch(() => {});
   invoke('app_version').then((v) => { $('#ver-line').textContent = 'версия ' + v; $('#foot-ver').textContent = 'v' + v; });
   loadBanners().catch(() => {});
+  loadTools().catch(() => {});
   setTimeout(() => checkScripts(false), 4000);
   checkUpdate(true).catch(() => {});
   setInterval(() => checkUpdate().catch(() => {}), 3 * 3600000);
   const tab = await invoke('start_tab');
+  if (!tab) autoWhatsNew().catch(() => {});
   if (tab === 'settings') drawer(true);
+  else if (tab === 'whatsnew') whatsNew(false, '0.5.0');
+  else if (tab === 'fork') { document.querySelector('.tab[data-tab="files"]').click(); document.querySelector('[data-b-fork]')?.click(); }
+  else if (tab === 'diag') { document.querySelector('.tab[data-tab="tools"]').click(); $('#diag-run').click(); setTimeout(() => $('#shots-status').scrollIntoView({ block: 'end' }), 2500); }
   else if (tab === 'accpop') $('#acc-open').click();
   else if (tab === 'buildpop') $('#build-open').click();
   else if (tab === 'hover') setTimeout(() => document.querySelector('#home-news [data-url]')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })), 5000);

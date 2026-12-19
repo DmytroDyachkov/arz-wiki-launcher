@@ -1,5 +1,5 @@
 //! Проверки на реальных данных. Запуск: cargo test --release -- --nocapture --test-threads=1
-use crate::{credentials, launch, news, scripts, self_update, servers, settings::Settings, updater};
+use crate::{credentials, extras, launch, news, scripts, self_update, servers, settings::Settings, updater};
 use std::path::PathBuf;
 
 fn client() -> reqwest::Client {
@@ -184,10 +184,10 @@ fn scripts_match() {
     let item = |t: &str, v: &str| news::Item { title: t.into(), version: v.into(), url: "https://arz-wiki.com/x/".into(), ..Default::default() };
     let cat = vec![item("Звонки из таба в 1 клик — Mimgui ScoreBoard", "1.3"), item("SA 3D Map v1.0 — объёмная карта штата", ""), item("Item Dump — выгрузка предметов", "1.0")];
     let local = vec![
-        scripts::LocalScript { file: "Mimgui_ScoreBoard.lua".into(), name: "Mimgui Scoreboard [by MTG MODS]".into(), version: "1.2.0".into() },
-        scripts::LocalScript { file: "[ARZ-Wiki] Item Dump.lua".into(), name: "Item Dump".into(), version: "1.0".into() },
-        scripts::LocalScript { file: "sa3dmap.luac".into(), name: String::new(), version: String::new() },
-        scripts::LocalScript { file: "kazik.lua".into(), name: "kazik.lua".into(), version: "0.0.1".into() },
+        scripts::LocalScript { file: "Mimgui_ScoreBoard.lua".into(), name: "Mimgui Scoreboard [by MTG MODS]".into(), version: "1.2.0".into(), off: false },
+        scripts::LocalScript { file: "[ARZ-Wiki] Item Dump.lua".into(), name: "Item Dump".into(), version: "1.0".into(), off: false },
+        scripts::LocalScript { file: "sa3dmap.luac".into(), name: String::new(), version: String::new(), off: false },
+        scripts::LocalScript { file: "kazik.lua".into(), name: "kazik.lua".into(), version: "0.0.1".into(), off: false },
     ];
     let r = scripts::compare(&local, &cat);
     let st = |f: &str| r.iter().find(|x| x.file == f).unwrap().status.clone();
@@ -223,4 +223,103 @@ async fn scripts_catalog_live() {
             println!("{:9} {:38} у вас {:10} на сайте {:8} {}", s.status, s.file, s.local, s.site, s.title);
         }
     }
+}
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("arz-launcher-test-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn zip_plan() {
+    let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let rel = |v: &[&str]| extras::plan_zip(&n(v)).map(|p| p.into_iter().map(|x| x.1).collect::<Vec<_>>());
+    assert_eq!(rel(&["MMT/moonloader/MMT.lua", "MMT/moonloader/lib/a.dll", "MMT/readme.txt"]).unwrap(), ["MMT.lua", "lib/a.dll"]);
+    assert_eq!(rel(&["x/MMT.lua", "x/lib/a.lua", "x/other/b.lua", "x/readme.txt"]).unwrap(), ["MMT.lua", "lib/a.lua"]);
+    assert_eq!(rel(&["MMT.lua", "../../evil.lua", "C:/evil.lua", "moonloader/../../evil.lua"]).unwrap(), ["MMT.lua"]);
+    assert!(rel(&["readme.txt"]).is_err());
+}
+
+#[test]
+fn script_install_and_toggle() {
+    let g = tmp("scripts");
+    let ml = g.join("moonloader");
+    std::fs::create_dir_all(ml.join("config")).unwrap();
+    std::fs::write(ml.join("MMT 1.8.lua"), "old").unwrap();
+    std::fs::write(ml.join("config/mmt.ini"), "my settings").unwrap();
+    let zip_path = g.join("mmt.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+    for (n, d) in [("moonloader/MMT.lua", "new"), ("moonloader/lib/x.lua", "lib"), ("moonloader/config/mmt.ini", "default")] {
+        z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut z, d.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+    let r = extras::install_script(&g, "MMT 1.8.lua", &zip_path, "t1").unwrap();
+    let rd = |p: &std::path::Path| std::fs::read_to_string(p).unwrap();
+    assert_eq!(rd(&ml.join("MMT.lua")), "new");
+    assert_eq!(rd(&ml.join("config/mmt.ini")), "my settings");
+    assert!(!ml.join("MMT 1.8.lua").exists());
+    assert_eq!(rd(&std::path::Path::new(&r.backup).join("MMT 1.8.lua")), "old");
+    // тот же файл из браузера с номером копии
+    let lua = g.join("MMT (2).lua");
+    std::fs::write(&lua, "newer").unwrap();
+    extras::install_script(&g, "MMT.lua", &lua, "t2").unwrap();
+    assert_eq!(rd(&ml.join("MMT.lua")), "newer");
+    // выключить и включить
+    extras::script_toggle(&g, "MMT.lua", false).unwrap();
+    assert!(!ml.join("MMT.lua").exists());
+    let l = scripts::scan_local(&g).unwrap();
+    assert!(l.len() == 1 && l[0].off && l[0].file == "MMT.lua");
+    extras::script_toggle(&g, "MMT.lua", true).unwrap();
+    assert!(ml.join("MMT.lua").exists());
+    assert!(extras::script_toggle(&g, "..\\x.lua", false).is_err());
+    // «Загрузки»: новые файлы видны, старые нет
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    assert_eq!(extras::new_downloads(&g, now - 60_000).len(), 2);
+    assert_eq!(extras::new_downloads(&g, now + 60_000).len(), 0);
+    std::fs::remove_dir_all(&g).unwrap();
+}
+
+#[test]
+fn build_copy_works() {
+    use std::sync::atomic::AtomicBool;
+    let g = tmp("copy");
+    let src = g.join("game");
+    std::fs::create_dir_all(src.join("cef/cache")).unwrap();
+    std::fs::create_dir_all(src.join("data")).unwrap();
+    std::fs::write(src.join("gta_sa.exe"), "exe").unwrap();
+    std::fs::write(src.join("data/a.dat"), "data").unwrap();
+    std::fs::write(src.join("cef/cache/x"), "cache").unwrap();
+    let no = AtomicBool::new(false);
+    let dst = g.join(extras::folder_name("Зимняя: 2026?"));
+    assert!(dst.ends_with("Зимняя 2026"));
+    extras::copy_build(&src, &dst, &no, &|_, _, _| {}).unwrap();
+    assert!(dst.join("gta_sa.exe").exists() && dst.join("data/a.dat").exists() && !dst.join("cef").exists());
+    assert!(extras::copy_build(&src, &dst, &no, &|_, _, _| {}).is_err()); // папка занята
+    assert!(dst.join("gta_sa.exe").exists()); // и не тронута
+    assert!(extras::copy_build(&src, &src.join("inside"), &no, &|_, _, _| {}).is_err());
+    let d2 = g.join("cancelled");
+    assert!(extras::copy_build(&src, &d2, &AtomicBool::new(true), &|_, _, _| {}).is_err());
+    assert!(!d2.exists() && src.join("gta_sa.exe").exists());
+    std::fs::remove_dir_all(&g).unwrap();
+}
+
+#[test]
+fn diagnose_game() {
+    assert_eq!(extras::diagnose("", 0)[0].level, "bad");
+    let e = extras::log_errors("[10:00] (error)\tMMT.lua: bad argument\n[10:01] (system)\tok\n[10:02] (error)\tMMT.lua: again");
+    assert_eq!(e, ["MMT.lua"]);
+    if let Ok(dir) = std::env::var("ARZ_TEST_GAME_DIR") {
+        for c in extras::diagnose(&dir, 0) {
+            println!("{:4} {} — {}", c.level, c.title, c.text);
+        }
+    }
+}
+
+#[tokio::test]
+async fn tools_live() {
+    let t = news::tools(&client()).await.unwrap();
+    println!("инструментов: {}", t.len());
+    assert!(t.len() >= 10 && t.iter().all(|x| x.url.starts_with("https://arz-wiki.com/")));
 }
