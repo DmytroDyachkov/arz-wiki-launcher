@@ -1,0 +1,60 @@
+# arz-wiki launcher
+
+Кастомный лаунчер Arizona RP для Windows от сайта [arz-wiki.com](https://arz-wiki.com/). Открытый исходный код, лицензия MIT.
+
+> Лаунчер не связан с Arizona Games и не заменяет официальный. Файлы игры скачиваются только с официального CDN Arizona RP.
+
+![Главная](docs/screenshot-play.png)
+
+**[Скачать последнюю версию](https://github.com/DmytroDyachkov/arz-wiki-launcher/releases/latest)** — один файл `arz-wiki-launcher.exe`, установка не нужна. Windows 10/11.
+
+Windows может показать предупреждение SmartScreen: у exe нет платного сертификата издателя. Нажмите «Подробнее» → «Выполнить в любом случае» или соберите лаунчер сами из этого кода.
+
+## Что умеет
+- Список серверов: логотип, онлайн, пинг, избранное, метки акций (x2/x4 PayDay, x2 донат).
+- Несколько аккаунтов с заметками. Пароли хранит только Диспетчер учётных данных Windows.
+- Запуск игры с нужными ключами, закрытие зависшей игры, мини-режим.
+- Проверка файлов игры по MD5 и докачка изменённых с официального CDN.
+- Официальные новости Arizona RP, свежие статьи и скрипты arz-wiki.com.
+- График онлайна за сутки, таймер до PayDay, время в игре.
+- Автообновление с проверкой цифровой подписи.
+
+| Серверы | Аккаунты |
+|---|---|
+| ![Серверы](docs/screenshot-servers.png) | ![Аккаунты](docs/screenshot-accounts.png) |
+
+## Сборка
+Нужны [Rust](https://rustup.rs/), Node.js 20+ и Visual Studio Build Tools с C++ и Windows SDK.
+
+```bash
+npm install
+npx tauri build --no-bundle   # → src-tauri/target/release/arz-wiki-launcher.exe
+npx tauri dev                 # разработка
+```
+
+Тесты: `cd src-tauri && cargo test --release --lib`. Часть тестов ходит в сеть. Сверка файлов игры включается переменной `ARZ_TEST_GAME_DIR=<папка с gta_sa.exe>`.
+
+## Устройство
+| Файл | Что делает |
+|---|---|
+| `src/` | интерфейс на HTML/CSS/JS без сборщика |
+| `src-tauri/src/servers.rs` | список серверов, логотипы, акции, пинг |
+| `src-tauri/src/launch.rs` | ключи запуска, реестр SA-MP, закрытие игры |
+| `src-tauri/src/updater.rs` | проверка и докачка файлов игры |
+| `src-tauri/src/credentials.rs` | пароли в Диспетчере учётных данных Windows |
+| `src-tauri/src/news.rs` | статьи arz-wiki.com и официальные новости |
+| `src-tauri/src/self_update.rs` | автообновление, подпись ed25519 |
+| `src-tauri/examples/sign.rs` | подпись релиза |
+| `docs/site/arz-launcher-feed.php` | эндпоинт ленты для WordPress (необязателен) |
+
+Ключи запуска: `--mini` / `--full`, `--tab servers|news|official|accounts|files|settings`, `--update` — тихо обновиться.
+Для проверки переменные `ARZ_LAUNCHER_SERVERS`, `ARZ_LAUNCHER_FEED`, `ARZ_LAUNCHER_UPDATE` подменяют адреса.
+
+## Выпуск версии
+1. Поднять версию в `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` и собрать.
+2. `cargo run --release --example sign -- sign <файл ключа> <exe> <версия> <ссылка на exe в релизе> "<что нового>" > update.json`
+3. Создать релиз `v<версия>` и приложить `arz-wiki-launcher.exe` и `update.json`.
+
+Лаунчер ставит обновление, только если сошлись SHA-256 и подпись. Закрытый ключ хранится у автора и в репозиторий не попадает.
+
+Логотип arz-wiki.com и товарные знаки Arizona RP лицензия MIT не покрывает.

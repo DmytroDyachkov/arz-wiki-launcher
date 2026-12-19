@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>arz-wiki launcher</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell" id="full">
+  <div class="bg" id="bg">
+    <svg class="scene" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+        <filter id="haze" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="60"/></filter>
+      </defs>
+      <rect width="1600" height="900" fill="#0b0a1a"/>
+      <g class="layer" data-depth="4" id="stars"></g>
+      <g class="layer" data-depth="6">
+        <circle cx="1010" cy="170" r="130" fill="#ffd9a8" opacity=".12" filter="url(#haze)"/>
+        <circle cx="1010" cy="170" r="58" fill="#fbe7c6"/>
+        <circle cx="992" cy="158" r="10" fill="#efd6ad"/><circle cx="1030" cy="186" r="7" fill="#efd6ad"/>
+      </g>
+      <g class="layer" data-depth="10">
+        <ellipse cx="900" cy="600" rx="820" ry="110" fill="#ff2d95" opacity=".22" filter="url(#haze)"/>
+        <path d="M0 560 L120 505 L230 530 L360 445 L470 500 L600 432 L720 490 L860 402 L990 470 L1100 420 L1240 482 L1380 410 L1500 470 L1600 440 V900 H0Z" fill="#2a1f55"/>
+      </g>
+      <g class="layer" data-depth="16">
+        <path d="M0 640 L150 590 L300 622 L420 562 L560 612 L700 572 L860 632 L1000 584 L1150 622 L1300 562 L1450 612 L1600 580 V900 H0Z" fill="#1c1540"/>
+      </g>
+      <g class="layer" data-depth="24">
+        <path d="M0 662 H1600 V900 H0Z" fill="#0c0a1a"/>
+        <path d="M905 662 L935 662 L1270 900 L570 900Z" fill="#110e22"/>
+        <path d="M905 662 L570 900" stroke="#ff3fa4" stroke-width="3" filter="url(#glow)"/>
+        <path d="M935 662 L1270 900" stroke="#ff3fa4" stroke-width="3" filter="url(#glow)"/>
+        <path d="M920 662 L920 900" stroke="#ffc700" stroke-width="5" stroke-dasharray="18 26" opacity=".85" class="road-dash"/>
+        <!-- неоновая вывеска -->
+        <g class="sign">
+          <rect x="1176" y="410" width="12" height="270" fill="#07060f"/><rect x="1412" y="410" width="12" height="270" fill="#07060f"/>
+          <rect x="1120" y="282" width="360" height="140" rx="16" fill="#0d0a1c" stroke="#ff8a1f" stroke-width="4" filter="url(#glow)"/>
+          <text x="1300" y="370" text-anchor="middle" class="neon-main" filter="url(#glow)">ARZ WIKI</text>
+          <text x="1300" y="406" text-anchor="middle" class="neon-sub" filter="url(#glow)">OPEN 24/7</text>
+        </g>
+      </g>
+      <g class="layer" data-depth="40">
+        <!-- кактусы на переднем плане -->
+        <path d="M1500 900 V640 q0-22 20-22 t20 22 V720 h26 V676 q0-16 16-16 t16 16 v64 q0 22-22 22 h-36 V900Z M1500 760 h-30 q-22 0-22-22 v-52 q0-16 16-16 t16 16 v40 h20Z"
+              fill="#07060f" stroke="#39ff88" stroke-width="3" filter="url(#glow)"/>
+        <path d="M70 900 V770 q0-14 13-14 t13 14 V900Z M70 820 h-18 q-14 0-14-14 v-30 q0-10 10-10 t10 10 v24 h12Z" fill="#07060f" stroke="#ff3fa4" stroke-width="2" opacity=".8" filter="url(#glow)"/>
+      </g>
+    </svg>
+    <img id="bg-img" alt="">
+  </div>
+  <canvas id="snow"></canvas>
+
+  <!-- Левая панель: логотип сайта и разделы -->
+  <aside class="rail" data-tauri-drag-region>
+    <button class="rail-logo" data-url="https://arz-wiki.com/" title="Открыть arz-wiki.com"><img src="logo.webp" alt="ARZ WIKI"></button>
+    <nav class="rail-nav">
+      <button class="tab active" data-tab="home"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Главная</span></button>
+      <button class="tab" data-tab="servers"><svg viewBox="0 0 24 24"><path d="M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01"/></svg><span>Серверы</span><i class="tab-count" id="tab-count"></i></button>
+      <button class="tab" data-tab="news"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2zM4 21V5M9 8h6"/></svg><span>Wiki</span><i class="tab-count" id="scripts-new" hidden></i></button>
+      <button class="tab" data-tab="official"><svg viewBox="0 0 24 24"><path d="M4 5h13v14H6a2 2 0 0 1-2-2zM17 9h3v8a2 2 0 0 1-2 2H6M7.5 9h6M7.5 13h6"/></svg><span>Arizona</span></button>
+      <button class="tab" data-tab="accounts"><svg viewBox="0 0 24 24"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0"/></svg><span>Аккаунты</span></button>
+      <button class="tab" data-tab="files"><svg viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg><span>Файлы</span></button>
+    </nav>
+    <span class="grow" data-tauri-drag-region></span>
+    <button class="rail-btn" data-drawer="open" title="Настройки игры и лаунчера"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"/></svg><span>Настройки</span></button>
+  </aside>
+
+  <div class="main">
+    <header class="topbar" data-tauri-drag-region>
+      <span class="wordmark" data-tauri-drag-region>ARZ <b>WIKI</b></span>
+      <span class="badge-unofficial" title="Лаунчер сделан сайтом arz-wiki.com. Не официальный лаунчер Arizona RP">кастомный лаунчер</span>
+      <label class="wiki-search" title="Поиск по гайдам и скриптам arz-wiki.com. Enter — открыть результаты на сайте">
+        <svg viewBox="0 0 24 24"><path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4"/></svg>
+        <input id="wiki-search" placeholder="Найти гайд или скрипт на arz-wiki.com" maxlength="80" spellcheck="false">
+      </label>
+      <span class="grow" data-tauri-drag-region></span>
+      <button class="top-link" data-url="https://t.me/arizona_wiki" title="Telegram-канал @arizona_wiki">✈ @arizona_wiki</button>
+      <div class="win-btns">
+        <button class="win-btn" data-mode="mini" title="Мини-режим: быстрый запуск">▭</button>
+        <button class="win-btn" data-win="minimize" title="Свернуть">—</button>
+        <button class="win-btn" data-win="maximize" title="Развернуть">☐</button>
+        <button class="win-btn close" data-win="close" title="Закрыть">✕</button>
+      </div>
+    </header>
+    <div class="update-bar" id="update-bar" hidden>
+      <span id="update-text"></span>
+      <button class="btn btn-accent" id="update-btn">Обновить</button>
+    </div>
+
+    <div class="body">
+      <main class="content">
+        <!-- Главная: текущее обновление игры на весь фон -->
+        <section class="page active" id="page-home">
+          <div class="hero">
+            <div class="hero-kicker"><span class="kick" id="hero-kick">ARIZONA RP</span><span id="hero-date"></span>
+              <span id="promos"></span></div>
+            <h1 id="hero-title">Добро пожаловать</h1>
+            <p class="hero-desc" id="hero-desc">Выберите сервер справа и нажмите «Играть».</p>
+            <div class="hero-actions">
+              <button class="btn btn-accent" id="hero-more" data-goto="official">Что нового в игре</button>
+              <button class="btn btn-blue" data-url="https://arz-wiki.com/arz-rp/scripts/">Скрипты</button>
+              <button class="btn btn-green" data-url="https://arz-wiki.com/arz-rp/articles/">Гайды</button>
+            </div>
+          </div>
+          <div class="home-wiki">
+            <div class="sec-head"><span>Свежее на ARZ WIKI</span><button class="ulink" data-goto="news">всё →</button></div>
+            <div class="slides" id="home-news"><div class="muted">Загрузка…</div></div>
+          </div>
+        </section>
+
+        <!-- Серверы -->
+        <section class="page" id="page-servers">
+          <div class="toolbar">
+            <input id="srv-search" class="input search" type="search" placeholder="Поиск по названию или номеру">
+            <div class="chips" id="srv-filter">
+              <button class="chip active" data-f="all">Все</button>
+              <button class="chip" data-f="fav">★ Избранные</button>
+              <button class="chip" data-f="pin">⤒ Закреплённые</button>
+              <button class="chip promo" data-f="promo" id="chip-promo" hidden>Акции</button>
+            </div>
+            <span class="grow"></span>
+            <span class="muted small" id="srv-total">Загрузка…</span>
+            <button class="icon-btn" id="srv-refresh" title="Обновить онлайн и пинг">⟳</button>
+          </div>
+          <ul id="srv-list" class="srv-grid"></ul>
+        </section>
+
+        <!-- Wiki: новости и скрипты сайта -->
+        <section class="page" id="page-news">
+          <div class="page-head"><h2>Статьи и гайды Arizona RP</h2><button class="link-btn" data-url="https://arz-wiki.com/arz-rp/articles/">Все статьи на сайте ↗</button></div>
+          <div class="news-grid" id="news-grid"><div class="muted">Загрузка…</div></div>
+          <div class="page-head second"><h2>Новые скрипты</h2><button class="link-btn" data-url="https://arz-wiki.com/arz-rp/scripts/">Все скрипты ↗</button></div>
+          <div class="news-grid" id="feed-scripts"></div>
+        </section>
+
+        <!-- Официальные новости Arizona RP -->
+        <section class="page" id="page-official">
+          <div class="page-head"><h2>Официальные новости Arizona RP</h2><button class="link-btn" data-url="https://arizona-rp.com/">arizona-rp.com ↗</button></div>
+          <div class="off-grid" id="off-grid"><div class="muted">Загрузка…</div></div>
+          <p class="disclaimer">Новости и картинки загружаются с официального сайта Arizona RP. Лаунчер кастомный, сделан arz-wiki.com и с Arizona Games не связан.</p>
+        </section>
+
+        <!-- Аккаунты -->
+        <section class="page" id="page-accounts">
+          <div class="page-head"><h2>Аккаунты</h2><button class="btn btn-accent" id="acc-add">＋ Добавить аккаунт</button></div>
+          <p class="lead">Сохраните ник, сервер и пароль — и переключайтесь между персонажами в один клик. Нового персонажа создаёт сама игра: добавьте сюда новый ник, нажмите «Играть» и пройдите регистрацию на сервере.</p>
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head"><span>Мои аккаунты</span></div>
+              <ul class="acc-list" id="acc-list"></ul>
+            </div>
+            <div class="card" id="acc-form">
+              <div class="card-head"><span id="acc-form-title">Новый аккаунт</span></div>
+              <input type="hidden" id="acc-id">
+              <label class="field"><span>Ник</span><input id="acc-nick" class="input" placeholder="Nick_Name" maxlength="24" spellcheck="false"></label>
+              <label class="field"><span>Сервер</span><select id="acc-server" class="input"></select></label>
+              <label class="field"><span>Пароль <span class="help" data-help="Необязательно. Пароль хранится только в Диспетчере учётных данных Windows (его шифрует сама Windows). В файлы лаунчера и в интернет он не попадает. Кнопка «Пароль» в списке копирует его в буфер, чтобы вставить в игре.">?</span></span>
+                <input id="acc-pass" class="input" type="password" placeholder="необязательно" autocomplete="off"></label>
+              <label class="field"><span>Заметка</span><input id="acc-note" class="input" placeholder="например: твинк, семья, бизнес"></label>
+              <div class="row gap">
+                <button class="btn btn-accent" id="acc-save">Сохранить</button>
+                <button class="btn" id="acc-new">Очистить</button>
+              </div>
+              <div class="status" id="acc-status"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Файлы игры -->
+        <section class="page" id="page-files">
+          <div class="page-head"><h2>Файлы игры</h2></div>
+          <div class="card">
+            <div class="card-head"><span>Проверка и докачка файлов</span>
+              <span class="help" data-help="Лаунчер берёт список файлов (game.json) с официального CDN Аризоны и сверяет ваши файлы: размер, дату и хеш MD5. Скачиваются только отличающиеся файлы, тоже только с CDN Аризоны. Папки moonloader/config, moonloader/resources, mods.img и AZVoice не трогаются.">?</span></div>
+            <div class="row gap">
+              <button class="btn" id="chk-base">Проверить базовые файлы</button>
+              <button class="btn" id="chk-all">Проверить все файлы</button>
+              <button class="btn btn-accent" id="dl-btn" disabled>Скачать изменённые</button>
+            </div>
+            <div class="progress"><div class="progress-bar" id="upd-bar"></div></div>
+            <div class="status" id="upd-status">Папка игры: <span id="upd-dir">—</span></div>
+            <ul class="changed" id="upd-list"></ul>
+          </div>
+        </section>
+      </main>
+
+      <!-- Правая панель запуска: всегда под рукой -->
+      <aside class="play">
+        <div class="pcard acc-card">
+          <span class="avatar" id="avatar">?</span>
+          <div class="grow">
+            <div class="plbl">Ник в игре</div>
+            <input id="nick" placeholder="Nick_Name" maxlength="24" spellcheck="false">
+          </div>
+          <button class="mini-ic" id="acc-open" title="Выбрать сохранённый аккаунт"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+          <button class="mini-ic add" id="acc-quick" title="Добавить аккаунт: ник, сервер, пароль"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+          <div class="acc-note" id="acc-note-show" hidden></div>
+        </div>
+        <div class="pcard srv-card" data-goto="servers" title="Выбрать сервер">
+          <span class="srv-ic big" id="sel-icon"><i>—</i></span>
+          <div class="grow">
+            <div class="sel-name" id="sel-name">Выберите сервер</div>
+            <div class="muted small" id="sel-online"></div>
+          </div>
+          <b class="dock-count" id="sel-count"></b><i class="dot"></i>
+          <span class="chev">›</span>
+          <span id="sel-meta" hidden></span>
+        </div>
+        <button id="play-btn" class="btn-play"><b>ИГРАТЬ</b></button>
+        <div class="play-state">
+          <div class="status" id="play-status">Готово к запуску игры</div>
+          <div class="dock-line"><i id="dock-line"></i></div>
+        </div>
+        <button class="running" id="running" hidden title="Принудительно закрыть игру (все окна gta_sa.exe)"><i class="dot"></i><span id="running-text">Игра запущена</span><b>закрыть</b></button>
+
+        <div class="pcard online-card">
+          <div class="plbl">Общий онлайн Arizona RP</div>
+          <div class="hero-online-row"><div class="hero-online" id="hero-online">—</div>
+            <svg class="spark" id="spark" viewBox="0 0 160 40" preserveAspectRatio="none" hidden><polyline id="spark-line" fill="none"/></svg></div>
+          <div class="spark-cap" id="spark-cap"></div>
+        </div>
+        <div class="pgrid">
+          <div class="pcard stat" title="PayDay на Arizona RP приходит в начале каждого часа"><div class="plbl">До PayDay</div><b id="payday">—</b><span class="pd-x" id="payday-x" hidden></span></div>
+          <div class="pcard stat" title="Сколько сегодня была запущена игра на этом ПК. За неделю — в подсказке"><div class="plbl">Сегодня в игре</div><b id="playtime">0 мин</b></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Настройки: выезжают справа -->
+  <div class="drawer-veil" id="drawer-veil" data-drawer="close" hidden></div>
+  <aside class="drawer" id="drawer" aria-hidden="true">
+    <div class="drawer-head"><span>Настройки</span><button class="round-btn" data-drawer="close" title="Закрыть">✕</button></div>
+    <div class="drawer-body">
+        <div class="card">
+          <div class="card-head"><span>Игра</span></div>
+          <div class="row gap">
+            <label class="field grow"><span>Папка с игрой (где gta_sa.exe)</span><input id="game-dir" class="input"></label>
+            <button class="btn align-end" id="game-dir-pick">Выбрать…</button>
+            <button class="btn align-end" id="game-dir-detect" title="Взять путь из официального лаунчера">Найти</button>
+          </div>
+          <div class="row gap">
+            <label class="field"><span>Память (-mem) <span class="help" data-help="Сколько МБ памяти выделить игре под подгрузку текстур. Официальный лаунчер предлагает 1024–4096, по умолчанию 2048.">?</span></span>
+              <select id="mem" class="input"><option>1024</option><option>2048</option><option>3072</option><option>4096</option></select></label>
+            <label class="field"><span>CDN <span class="help" data-help="Откуда качать файлы. Основной — pc.az-ins.com, резервный — arz-pc.react-group.tech. Номер передаётся игре ключом -cdn. Если основной медленный или недоступен, выберите резервный.">?</span></span>
+              <select id="cdn" class="input"><option value="0">Основной</option><option value="1">Резервный</option></select></label>
+            <label class="field grow"><span>Пароль сервера (-z) <span class="help" data-help="Пароль для входа на закрытый или тестовый сервер. Передаётся игре ключом -z. Это не пароль от аккаунта.">?</span></span>
+              <input id="srv-pass" class="input" type="password" autocomplete="off"></label>
+          </div>
+          <details class="cmd">
+            <summary>Строка запуска игры</summary>
+            <code id="cmd-preview"></code>
+          </details>
+        </div>
+      <div id="opts"></div>
+      <div class="card">
+        <div class="card-head"><span>Лаунчер</span></div>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-photo"><span></span></span>
+          <span class="opt-label">Фон — арт текущего обновления<div class="opt-key">картинка с официального сайта</div></span>
+          <span class="help" data-help="На фоне показывается арт свежей официальной новости Arizona RP — сразу видно, какое сейчас обновление. Если выключить, останется наш ночной пейзаж.">?</span></label>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-snow"><span></span></span>
+          <span class="opt-label">Снег зимой<div class="opt-key">декабрь–февраль</div></span>
+          <span class="help" data-help="Падающий снег поверх окна. Если мешает или лаунчер подтормаживает — выключите.">?</span></label>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-autoupd"><span></span></span>
+          <span class="opt-label">Обновлять лаунчер самому<div class="opt-key" id="ver-line">версия …</div></span>
+          <span class="help" data-help="При запуске лаунчер проверяет новую версию на GitHub, скачивает её, сверяет цифровую подпись и перезапускается. Если игра запущена, обновление подождёт. Если выключить, появится только полоска с кнопкой «Обновить».">?</span></label>
+        <div class="row gap about">
+          <button class="btn" id="upd-check">Проверить обновления</button>
+          <button class="btn" data-url="https://github.com/DmytroDyachkov/arz-wiki-launcher">Исходный код</button>
+        </div>
+      </div>
+      <div class="status" id="set-status"></div>
+      <p class="disclaimer">Кастомный лаунчер arz-wiki.com, не связан с Arizona Games и не заменяет официальный лаунчер. Файлы игры скачиваются только с официального CDN Arizona RP.</p>
+    </div>
+  </aside>
+</div>
+
+<!-- Мини-режим: быстрый запуск -->
+<div class="shell mini" id="mini">
+  <div class="bg mini-bg" id="mini-bg"></div>
+  <div class="mini-top" data-tauri-drag-region>
+    <img class="mini-logo" src="logo.webp" alt="">
+    <span class="mini-title" data-tauri-drag-region><span class="wordmark">ARZ <b>WIKI</b></span> <span class="badge-unofficial">кастомный</span></span>
+    <div class="win-btns">
+      <button class="win-btn" data-mode="full" title="Полное окно: настройки, аккаунты, новости">⤢</button>
+      <button class="win-btn" data-win="minimize" title="Свернуть">—</button>
+      <button class="win-btn close" data-win="close" title="Закрыть">✕</button>
+    </div>
+  </div>
+  <div class="mini-row">
+    <div class="mini-box online"><i class="dot"></i><span class="lbl">ОНЛАЙН</span><b id="mini-online">—</b></div>
+    <input class="mini-box mini-nick" id="mini-nick" placeholder="Nick_Name" maxlength="24">
+  </div>
+  <div class="mini-select" id="mini-select">
+    <button class="mini-box mini-srv" id="mini-srv-btn">
+      <span class="lbl">СЕРВЕР</span><b id="mini-srv-name">—</b><span class="num" id="mini-srv-num"></span>
+      <span class="grow"></span><span id="mini-srv-online"></span><i class="dot"></i><span class="chev">⌄</span>
+    </button>
+    <ul class="mini-list" id="mini-list" hidden></ul>
+  </div>
+  <div class="mini-actions">
+    <button class="mini-start" id="mini-start" title="Запустить игру на выбранном сервере"><span class="big">ИГРАТЬ</span><i class="spinner" hidden></i></button>
+    <button class="mini-kill" id="mini-kill" title="Принудительно закрыть зависшую игру (все процессы gta_sa.exe)"><span class="big">ЗАКРЫТЬ</span><span class="sub">зависшую игру</span><span class="kill-badge" id="kill-badge" hidden>0</span></button>
+  </div>
+  <div class="mini-status" id="mini-status"></div>
+</div>
+
+  <div class="pop acc-pop" id="acc-pop" hidden></div>
+  <div class="pop" id="sel-pop" hidden></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <div class="tip" id="tip" hidden></div>
+  <script src="main.js"></script>
+</body>
+</html>

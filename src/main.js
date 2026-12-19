@@ -1,0 +1,933 @@
+// ARZ Wiki Launcher — интерфейс. Работает без сборщика: API Tauri берём из window.__TAURI__.
+const T = window.__TAURI__;
+const invoke = T ? T.core.invoke : async () => { throw new Error('Нет Tauri (открыто в браузере)'); };
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// Все настройки из концепта. flag — что получает игра; unv — ключ найден в чужом коде, официально не подтверждён.
+const OPTIONS = [
+  { group: 'Графика', items: [
+    { key: 'hdr', label: 'Поддержка HDR', flag: '-allow_hdr', help: 'Включает вывод в HDR-режиме на мониторах с HDR. В официальном лаунчере это опция hdrResolution. На обычном мониторе толку нет.' },
+    { key: 'grass', label: 'Доп. растительность', flag: '-enable_grass', help: 'Добавляет траву и кусты на землю. Красивее, но съедает FPS на слабых ПК.' },
+    { key: 'new_textures', label: 'Новые текстуры', flag: '-trees_new', help: 'Новые модели деревьев и улучшенная графика. Влияет и на файлы: из манифеста берётся вариант «future» вместо обычного, поэтому после включения стоит проверить файлы.' },
+    { key: 'windowed', label: 'Запуск в окне', flag: '-window', help: 'Игра запускается в окне, а не на весь экран. Удобно, чтобы быстро переключаться на браузер или Discord.' },
+    { key: 'old_window', label: 'Старый оконный режим', flag: '-old_window', unv: true, help: 'Старый способ оконного режима (ключ -old_window). Помогает, если новый оконный режим мерцает или неверно масштабирует. Нельзя вместе с «Запуск в окне».' },
+    { key: 'modern_scale', label: 'Современное масштабирование', flag: '-modern_scale', help: 'Корректное масштабирование интерфейса игры на широких мониторах и больших разрешениях (ключ -modern_scale).' },
+    { key: 'ui_optimize', label: 'Оптимизация интерфейсов', flag: '-t', unv: true, help: 'Облегчённый режим для слабых ПК: меньше нагрузки от интерфейсов. В официальном лаунчере, вероятно, это опция shitPc (ключ -t).' },
+  ]},
+  { group: 'Игра', items: [
+    { key: 'preload', label: 'Предзагрузка', flag: '-ldo', help: 'Игра заранее загружает модели и текстуры. Дольше заходит, но меньше подлагиваний и «прозрачных» домов во время игры. Нужно 8 ГБ ОЗУ и больше.' },
+    { key: 'new_auth', label: 'Новая авторизация', flag: '-auth_cef_enable', help: 'Новое окно входа в аккаунт (на CEF, как в браузере) вместо старого диалога SA-MP.' },
+    { key: 'test_branch', label: 'Тестовая ветка', flag: 'CDN /staging', unv: true, help: 'Файлы берутся из тестовой ветки (staging) — там новые обновления до релиза. Обычно нужен пароль сервера (-z). Может работать нестабильно.' },
+    { key: 'dialog_ids', label: 'Показывать ID диалогов', flag: '-show_dialog_ids', unv: true, help: 'Показывает номер (ID) каждого диалогового окна. Нужно авторам скриптов и биндеров, игрокам — нет.' },
+    { key: 'disable_cef', label: 'Отключить libcef.asi', flag: 'файл', help: 'Переименовывает libcef.asi в libcef.asi.off перед запуском (обратно — когда выключите). Без него не грузятся браузерные интерфейсы Аризоны: помогает при вылетах из-за CEF, но часть меню пропадёт.' },
+    { key: 'd3dx9_43', label: 'Патч D3DX9 25 ⇒ 43', flag: '-use_d3dx9_43', unv: true, help: 'Игра использует более новую библиотеку d3dx9_43 вместо d3dx9_25. Помогает при вылетах с ошибкой d3dx9_25.dll на новых Windows.' },
+  ]},
+  { group: 'Система', items: [
+    { key: 'check_base', label: 'Проверка базовых файлов', flag: 'перед запуском', help: 'Перед каждым запуском сверяет файлы в корне папки игры (gta_sa.exe, samp.dll и т.д.) с официальным манифестом и предупреждает, если что-то изменено.' },
+    { key: 'auto_clean', label: 'Автоочистка', flag: 'перед запуском', help: 'Перед запуском удаляет логи (*.log) и дампы падений (*.dmp) в папке игры и в moonloader. Ваши скрипты и настройки не трогает.' },
+    { key: 'high_priority', label: 'Высокий приоритет gta_sa.exe', flag: 'Windows', help: 'Ставит игре высокий приоритет процессора. Может прибавить FPS, если в фоне что-то работает.' },
+    { key: 'kill_hung', label: 'Закрывать зависшую GTA', flag: 'перед запуском', help: 'Перед запуском закрывает «висящие» gta_sa.exe и enb.exe, из-за которых игра пишет, что уже запущена.' },
+    { key: 'fix_registry', label: 'Фикс реестра SAMP/GameUX', flag: 'реестр', help: 'Записывает ник и путь к игре в HKCU\\Software\\SAMP и исправляет запись GameUX, из-за которой Windows долго «думает» перед стартом игры. Только ваш раздел реестра, права администратора не нужны.' },
+    { key: 'tray', label: 'Сворачивать в трей', flag: 'лаунчер', help: 'После запуска игры лаунчер прячется в трей (возле часов). Открыть — клик по значку.' },
+  ]},
+];
+
+// Запоминаем последние удачные ответы: если интернет пропал, показываем их, а не пустой экран
+const cache = {
+  get: (k) => { try { return JSON.parse(localStorage.getItem('arzCache.' + k)); } catch (e) { return null; } },
+  set: (k, v) => { try { localStorage.setItem('arzCache.' + k, JSON.stringify({ at: Date.now(), v })); } catch (e) {} },
+};
+const clock = (ms) => new Date(ms).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+// Битая картинка: прячем её (под ней остаётся номер, буква или цвет карточки)
+document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && !e.target.id) e.target.remove(); }, true);
+
+// ---------- уведомления ----------
+// id не даёт показать одно и то же дважды; action = { label, run }
+function toast(id, kind, title, text = '', action = null, ms = 8000) {
+  let el = document.querySelector(`.toast[data-id="${id}"]`);
+  if (!el) { el = document.createElement('div'); el.dataset.id = id; $('#toasts').appendChild(el); }
+  el.className = 'toast ' + kind;
+  el.innerHTML = `<i class="toast-ic">${{ ok: '✓', err: '!', info: 'i', promo: '★' }[kind] || 'i'}</i>
+    <div class="grow"><b>${esc(title)}</b>${text ? `<span>${esc(text)}</span>` : ''}</div>
+    ${action ? `<button class="toast-act">${esc(action.label)}</button>` : ''}<button class="toast-x" title="Скрыть">✕</button>`;
+  el.querySelector('.toast-x').onclick = () => el.remove();
+  if (action) el.querySelector('.toast-act').onclick = () => { el.remove(); action.run(); };
+  clearTimeout(el._t);
+  if (ms) el._t = setTimeout(() => el.remove(), ms);
+}
+const toastHide = (id) => document.querySelector(`.toast[data-id="${id}"]`)?.remove();
+
+const state = { settings: null, servers: [], pings: {}, selected: null, filter: 'all', feed: null, official: null };
+// Настройки вида лаунчера живут на этом ПК (не в файле настроек игры)
+const ui = { get: (k, d) => { const v = localStorage.getItem('arzUi.' + k); return v == null ? d : v === '1'; }, set: (k, v) => localStorage.setItem('arzUi.' + k, v ? '1' : '0') };
+
+// ---------- подсказки «?» ----------
+const tip = $('#tip');
+document.addEventListener('mouseover', (e) => {
+  const h = e.target.closest('.help');
+  if (!h) { tip.hidden = true; return; }
+  tip.textContent = h.dataset.help;
+  tip.hidden = false;
+  const r = h.getBoundingClientRect();
+  const left = Math.min(r.left, window.innerWidth - 340);
+  tip.style.left = Math.max(8, left) + 'px';
+  const top = r.bottom + 8;
+  tip.style.top = (top + tip.offsetHeight > window.innerHeight ? r.top - tip.offsetHeight - 8 : top) + 'px';
+});
+
+// ---------- вкладки и ссылки ----------
+$$('.tab').forEach((b) => b.addEventListener('click', () => {
+  $$('.tab').forEach((x) => x.classList.toggle('active', x === b));
+  $$('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + b.dataset.tab));
+}));
+// Настройки — выезжающая справа панель
+function drawer(open) {
+  $('#drawer').classList.toggle('open', open);
+  $('#drawer-veil').hidden = !open;
+}
+document.addEventListener('click', (e) => {
+  const d = e.target.closest('[data-drawer]');
+  if (d) drawer(d.dataset.drawer === 'open');
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') drawer(false); });
+document.addEventListener('click', (e) => {
+  const g = e.target.closest('[data-goto]');
+  if (g) { const b = document.querySelector(`.tab[data-tab="${g.dataset.goto}"]`); if (b) b.click(); }
+});
+$$('.tab').forEach((b) => b.addEventListener('click', () => { document.body.dataset.page = b.dataset.tab; }));
+document.body.dataset.page = 'home';
+document.addEventListener('click', (e) => {
+  const u = e.target.closest('[data-url]');
+  if (u) { e.preventDefault(); openUrl(u.dataset.url); }
+});
+function openUrl(url) {
+  if (T && T.opener) T.opener.openUrl(url).catch(() => {});
+}
+
+function setStatus(el, text, kind = '') { el.textContent = text; el.className = 'status ' + kind; }
+const fmtMB = (b) => (b / 1048576).toFixed(b > 104857600 ? 0 : 1) + ' МБ';
+
+// ---------- настройки ----------
+async function loadSettings() {
+  state.settings = await invoke('get_settings');
+  const s = state.settings;
+  $('#nick').value = s.nick || '';
+  $('#ui-photo').checked = ui.get('photo', true);
+  $('#ui-snow').checked = ui.get('snow', true);
+  $('#ui-autoupd').checked = ui.get('autoupd', true);
+  $('#mini-nick').value = s.nick || '';
+  document.body.classList.toggle('mode-mini', s.ui_mode === 'mini');
+  $('#game-dir').value = s.game_dir || '';
+  $('#upd-dir').textContent = s.game_dir || 'не выбрана';
+  $('#mem').value = String(s.mem || 2048);
+  $('#cdn').value = String(s.cdn || 0);
+  $('#srv-pass').value = s.server_password || '';
+  renderOptions();
+  renderAccounts();
+}
+
+let saveTimer;
+function saveSettings() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try {
+      await invoke('save_settings', { settings: state.settings });
+      setStatus($('#set-status'), 'Сохранено', 'ok');
+      updatePreview();
+    } catch (e) { setStatus($('#set-status'), 'Не сохранилось: ' + e, 'err'); }
+  }, 250);
+}
+
+function renderOptions() {
+  const s = state.settings;
+  $('#opts').innerHTML = OPTIONS.map((g) => `
+    <div class="card"><div class="card-head"><span>${g.group}</span></div>
+    ${g.items.map((o) => `
+      <label class="opt">
+        <span class="switch"><input type="checkbox" data-opt="${o.key}" ${s.opts[o.key] ? 'checked' : ''}><span></span></span>
+        <span class="opt-label">${esc(o.label)}${o.unv ? '<span class="tag-unv" title="Ключ взят из открытых источников, официально не подтверждён">?</span>' : ''}
+          <div class="opt-key">${esc(o.flag)}</div></span>
+        <span class="help" data-help="${esc(o.help)}">?</span>
+      </label>`).join('')}
+    </div>`).join('');
+  $$('[data-opt]').forEach((cb) => cb.addEventListener('change', () => {
+    s.opts[cb.dataset.opt] = cb.checked;
+    // -window и -old_window вместе нельзя
+    if (cb.checked && cb.dataset.opt === 'windowed') s.opts.old_window = false;
+    if (cb.checked && cb.dataset.opt === 'old_window') s.opts.windowed = false;
+    if (cb.dataset.opt === 'new_textures') setTimeout(() => setStatus($('#set-status'), 'Текстуры переключены. Откройте «Файлы» → «Проверить все файлы», чтобы докачать нужный вариант.', 'ok'), 400);
+    $$('[data-opt]').forEach((x) => { x.checked = !!s.opts[x.dataset.opt]; });
+    saveSettings();
+  }));
+}
+
+$('#game-dir').addEventListener('change', (e) => { state.settings.game_dir = e.target.value.trim(); $('#upd-dir').textContent = state.settings.game_dir; saveSettings(); });
+$('#mem').addEventListener('change', (e) => { state.settings.mem = +e.target.value; saveSettings(); });
+$('#cdn').addEventListener('change', (e) => { state.settings.cdn = +e.target.value; saveSettings(); });
+$('#srv-pass').addEventListener('change', (e) => { state.settings.server_password = e.target.value; saveSettings(); });
+$('#nick').addEventListener('input', (e) => { state.settings.nick = e.target.value.trim(); $('#mini-nick').value = e.target.value; syncAccount(); setStatus($('#play-status'), 'Готово к запуску игры'); saveSettings(); });
+$('#game-dir-pick').addEventListener('click', async () => {
+  const dir = await T.dialog.open({ directory: true, title: 'Папка с gta_sa.exe' });
+  if (dir) { $('#game-dir').value = dir; $('#game-dir').dispatchEvent(new Event('change')); }
+});
+$('#game-dir-detect').addEventListener('click', async () => {
+  const dir = await invoke('detect_game_dir');
+  if (dir) { $('#game-dir').value = dir; $('#game-dir').dispatchEvent(new Event('change')); }
+  else setStatus($('#set-status'), 'Официальный лаунчер не найден — укажите папку вручную', 'err');
+});
+
+// ---------- серверы ----------
+async function loadServers(withPing = false) {
+  if (!state.servers.length) {
+    const c = cache.get('servers');
+    if (c) showServers(c.v); else $('#srv-total').textContent = 'Загрузка…';
+  }
+  clearTimeout(state.srvRetry);
+  try {
+    const r = await invoke('get_servers');
+    cache.set('servers', r);
+    showServers(r);
+    if (state.offline) { state.offline = false; toastHide('net'); toast('net-ok', 'ok', 'Связь восстановлена', 'Список серверов снова обновляется.', null, 4000); loadFeed().catch(() => {}); loadOfficial().catch(() => {}); }
+    if (withPing || !Object.keys(state.pings).length) pingAll();
+  } catch (e) {
+    console.warn('servers', e);
+    state.offline = true;
+    const c = cache.get('servers');
+    $('#srv-total').textContent = c ? `Данные на ${clock(c.at)}` : 'Нет связи';
+    toast('net', 'err', navigator.onLine ? 'Не получается связаться с Arizona RP' : 'Нет интернета',
+      (c ? `Показываю список серверов на ${clock(c.at)}. ` : '') + 'Проверьте интернет или VPN. Повторю сам через 15 секунд.',
+      { label: 'Повторить', run: () => loadServers(true) }, 0);
+    renderSelected();
+    if (!state.servers.length) $('#srv-list').innerHTML = '<li class="no-net"><b>Список серверов не загрузился</b><span>Проверьте интернет или VPN — лаунчер попробует ещё раз сам.</span></li>';
+    state.srvRetry = setTimeout(() => loadServers(false), 15000);
+  }
+}
+window.addEventListener('online', () => loadServers(true));
+window.addEventListener('offline', () => { state.offline = true; toast('net', 'err', 'Нет интернета', 'Проверьте подключение. Как только связь вернётся, лаунчер обновится сам.', null, 0); });
+
+function showServers(r) {
+    state.servers = r.servers;
+    const total = r.servers.reduce((a, s) => a + s.online, 0);
+    $('#srv-total').textContent = `${total.toLocaleString('ru')} игроков онлайн`;
+    $('#tab-count').textContent = r.servers.length;
+    countUp($('#hero-online'), total);
+    drawHistory(r.servers);
+    renderPromos();
+    if (!state.selected) {
+      state.selected = r.servers.find((s) => s.number === state.settings.last_server) || null;
+    } else {
+      state.selected = r.servers.find((s) => s.number === state.selected.number) || state.selected;
+    }
+    renderServers(); renderSelected(); fillServerSelect(); renderMini(); renderAccounts();
+}
+
+// ---------- логотипы серверов и акции ----------
+const srvIcon = (x, cls = '') => `<span class="srv-ic ${cls}"><i>${x.number}</i>${x.icon ? `<img src="${esc(x.icon)}" alt="" loading="lazy">` : ''}</span>`;
+// Акции сервера из API Аризоны: множитель опыта (x2/x4 PayDay) и доната
+function promosOf(x) {
+  const p = [];
+  if (x.experience > 1) p.push({ k: 'pd' + x.experience, cls: 'pd', t: `x${x.experience} PayDay`, h: `Множитель опыта ×${x.experience} — по данным API Arizona RP` });
+  if (x.donate > 1) p.push({ k: 'dn' + x.donate, cls: 'dn', t: `x${x.donate} донат`, h: `Множитель пополнения ×${x.donate} — по данным API Arizona RP` });
+  return p;
+}
+const promoHtml = (x) => promosOf(x).map((p) => `<span class="promo-tag ${p.cls}" title="${esc(p.h)}">${esc(p.t)}</span>`).join('');
+function renderPromos() {
+  const by = {};
+  state.servers.forEach((s) => promosOf(s).forEach((p) => { (by[p.k] = by[p.k] || { ...p, n: [] }).n.push(s); }));
+  // общий множитель проекта, если по серверам он не указан
+  const o = state.official || {};
+  promosOf({ experience: o.experience, donate: o.donate }).forEach((p) => { if (!by[p.k]) by[p.k] = { ...p, n: state.servers }; });
+  const list = Object.values(by), all = state.servers.length;
+  const where = (p) => (p.n.length === all ? 'на всех серверах' : p.n.length <= 2 ? p.n.map((s) => s.name).join(', ') : `серверов: ${p.n.length}`);
+  $('#promos').innerHTML = list.map((p) => `<button class="promo-tag big ${p.cls}" data-promo title="${esc(p.h)}">${esc(p.t)} · ${esc(where(p))}</button>`).join('');
+  const any = state.servers.some((s) => promosOf(s).length);
+  $('#chip-promo').hidden = !any;
+  if (!any && state.filter === 'promo') { state.filter = 'all'; $$('#srv-filter .chip').forEach((x) => x.classList.toggle('active', x.dataset.f === 'all')); }
+  const sel = state.selected && promosOf(state.selected).find((p) => p.cls === 'pd');
+  $('#payday-x').hidden = !sel;
+  if (sel) $('#payday-x').textContent = sel.t.split(' ')[0];
+  // уведомляем только о новых акциях
+  const key = list.map((p) => p.k).sort().join(','), was = localStorage.getItem('arzPromo') || '';
+  if (key !== was) {
+    localStorage.setItem('arzPromo', key);
+    const fresh = list.filter((p) => !was.split(',').includes(p.k));
+    if (fresh.length) toast('promo', 'promo', 'Сейчас акция: ' + fresh.map((p) => p.t).join(', '), fresh.map(where).join('; '), { label: 'Серверы', run: showPromoServers }, 12000);
+  }
+}
+function showPromoServers() {
+  document.querySelector('.tab[data-tab="servers"]').click();
+  const c = $('#chip-promo'); (c.hidden ? document.querySelector('#srv-filter .chip') : c).click();
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-promo]')) showPromoServers(); });
+
+// Все серверы пингуются параллельно в Rust; результаты приходят событиями по мере готовности.
+let pingTimer;
+function onPing(p) {
+  state.pings[p.number] = p;
+  clearTimeout(pingTimer);
+  pingTimer = setTimeout(() => { renderServers(); renderSelected(); }, 80);
+}
+if (T) T.event.listen('ping-result', ({ payload }) => onPing(payload));
+function pingAll() {
+  const list = state.servers.map((s) => [s.number, s.host, s.port]);
+  invoke('ping_servers', { list }).then((res) => res.forEach(onPing))
+    .catch((e) => { $('#srv-total').textContent = 'пинг: ' + e; });
+}
+
+function pingHtml(n) {
+  const p = state.pings[n];
+  if (!p) return '<span class="ping">…</span>';
+  if (p.ms == null) return '<span class="ping bad" title="Сервер не ответил на пинг">—</span>';
+  const cls = p.ms < 60 ? 'good' : p.ms < 120 ? 'mid' : 'bad';
+  return `<span class="ping ${cls}" title="${p.method === 'samp' ? 'SA-MP query' : 'ICMP ping'}">${p.ms < 1 ? '&lt;1' : p.ms} мс</span>`;
+}
+
+function renderServers() {
+  const s = state.settings;
+  const q = $('#srv-search').value.trim().toLowerCase();
+  let list = state.servers.filter((x) => !q || x.name.toLowerCase().includes(q) || String(x.number) === q);
+  if (state.filter === 'fav') list = list.filter((x) => s.favorites.includes(x.number));
+  if (state.filter === 'pin') list = list.filter((x) => s.pinned.includes(x.number));
+  if (state.filter === 'promo') list = list.filter((x) => promosOf(x).length);
+  list.sort((a, b) => (s.pinned.includes(b.number) - s.pinned.includes(a.number)) || a.number - b.number);
+  const pinged = Object.values(state.pings).filter((p) => p.ms != null);
+  const best = pinged.length > 3 ? pinged.reduce((a, b) => (b.ms < a.ms ? b : a)).number : null;
+  $('#srv-list').innerHTML = list.map((x) => {
+    const pct = x.maxplayers ? Math.min(100, Math.round((x.online / x.maxplayers) * 100)) : 0;
+    const heat = pct >= 80 ? 'hot' : pct >= 50 ? 'warm' : 'cool';
+    const fav = s.favorites.includes(x.number), pin = s.pinned.includes(x.number);
+    return `<li class="srv ${heat} ${state.selected && state.selected.number === x.number ? 'selected' : ''}" data-n="${x.number}">
+      <div class="srv-top">
+        ${srvIcon(x)}
+        <span class="srv-name">${esc(x.name)}${x.password ? ' 🔒' : ''}<small>№ ${x.number}${x.recommended ? ' · новичкам' : ''}</small></span>
+        ${best === x.number ? '<span class="srv-tag best" title="Самый низкий пинг с вашего ПК">⚡</span>' : heat === 'hot' ? '<span class="srv-tag hot" title="Сервер почти заполнен">🔥</span>' : ''}
+        <span class="srv-actions">
+          <button class="pinbtn ${pin ? 'on' : ''}" data-pin="${x.number}" title="${pin ? 'Открепить' : 'Закрепить сверху'}">⤒</button>
+          <button class="star ${fav ? 'on' : ''}" data-fav="${x.number}" title="${fav ? 'Убрать из избранного' : 'В избранное'}">★</button>
+        </span>
+      </div>
+      <div class="srv-host"><span>${esc(x.host)}:${x.port}</span>${pingHtml(x.number)}</div>
+      ${promosOf(x).length ? `<div class="srv-promos">${promoHtml(x)}</div>` : ''}
+      <span class="bar"><i style="width:${pct}%"></i></span>
+      <div class="srv-foot"><span>Онлайн: <b>${x.online}</b> / ${x.maxplayers}${x.queue ? ' · очередь ' + x.queue : ''}</span>
+        <button class="srv-play" data-play="${x.number}">Играть</button></div>
+    </li>`;
+  }).join('') || '<li class="muted empty">Ничего не найдено</li>';
+}
+
+$('#srv-list').addEventListener('click', (e) => {
+  const s = state.settings;
+  const fav = e.target.closest('[data-fav]'), pin = e.target.closest('[data-pin]');
+  const toggle = (arr, n) => (arr.includes(n) ? arr.splice(arr.indexOf(n), 1) : arr.push(n));
+  if (fav) { toggle(s.favorites, +fav.dataset.fav); saveSettings(); renderServers(); return; }
+  if (pin) { toggle(s.pinned, +pin.dataset.pin); saveSettings(); renderServers(); return; }
+  const li = e.target.closest('.srv');
+  if (!li) return;
+  state.selected = state.servers.find((x) => x.number === +li.dataset.n);
+  s.last_server = state.selected.number; saveSettings();
+  renderServers(); renderSelected(); renderMini();
+  if (e.target.closest('[data-play]')) $('#play-btn').click();
+});
+$('#srv-search').addEventListener('input', renderServers);
+$$('#srv-filter .chip').forEach((b) => b.addEventListener('click', () => {
+  state.filter = b.dataset.f;
+  $$('#srv-filter .chip').forEach((x) => x.classList.toggle('active', x === b));
+  renderServers();
+}));
+$('#srv-refresh').addEventListener('click', () => loadServers(true));
+
+function renderSelected() {
+  const x = state.selected;
+  $('.srv-card .dot').hidden = !x;
+  if (!x) { $('#play-btn').disabled = true; return; }
+  $('#play-btn').disabled = false;
+  $('#sel-meta').textContent = `${x.host}:${x.port}`;
+  const p = state.pings[x.number];
+  $('#sel-online').textContent = `${x.host}${p && p.ms != null ? ' · ' + (p.ms < 1 ? '<1' : p.ms) + ' мс' : ''}`;
+  $('#sel-icon').innerHTML = srvIcon(x).replace(/^<span[^>]*>|<\/span>$/g, '');
+  $('#sel-name').textContent = x.name;
+  $('#sel-count').textContent = x.online;
+  renderPromos();
+  syncAccount();
+  updatePreview();
+}
+
+async function updatePreview() {
+  const x = state.selected;
+  if (!x || !state.settings) return;
+  $('#cmd-preview').textContent = await invoke('preview_command', { host: x.host, port: x.port, nick: currentNick() || 'Nick_Name' });
+}
+
+// ---------- запуск ----------
+function currentNick() { return $('#nick').value.trim(); }
+
+async function doLaunch(st) {
+  const x = state.selected;
+  const nick = currentNick();
+  if (!x) { setStatus(st, 'Выберите сервер', 'err'); return false; }
+  if (!/^[A-Za-z0-9_\[\]\.\$@=()]{3,24}$/.test(nick)) { setStatus(st, 'Ник: 3–24 латинских символа, например Nick_Name', 'err'); return false; }
+  try {
+    if (state.settings.opts.check_base) {
+      setStatus(st, 'Проверяю базовые файлы…');
+      const r = await invoke('check_files', { onlyBase: true });
+      if (r.changed.length && !confirm(`Изменено базовых файлов: ${r.changed.length} (${r.changed.slice(0, 5).map((c) => c.path).join(', ')}). Всё равно запустить?`)) {
+        setStatus(st, 'Запуск отменён. Скачайте файлы во вкладке «Файлы игры».', 'err');
+        return false;
+      }
+    }
+    setStatus(st, 'Запускаю…');
+    const r = await invoke('launch_game', { host: x.host, port: x.port, nick });
+    setStatus(st, `Игра запущена (PID ${r.pid}).${r.notes.length ? '\n' + r.notes.join(' · ') : ''}`, 'ok');
+    $('#cmd-preview').textContent = r.command;
+    setTimeout(() => refreshKill().catch(() => {}), 3000);
+    return true;
+  } catch (e) {
+    setStatus(st, String(e), 'err');
+    return false;
+  }
+}
+
+$('#play-btn').addEventListener('click', async () => {
+  $('#play-btn').disabled = true;
+  await doLaunch($('#play-status'));
+  $('#play-btn').disabled = false;
+});
+
+// ---------- аккаунты ----------
+function fillServerSelect() {
+  const opts = state.servers.map((s) => `<option value="${s.number}" data-icon="${esc(s.icon || '')}">${s.number}. ${esc(s.name)}</option>`).join('');
+  const cur = $('#acc-server').value;
+  $('#acc-server').innerHTML = opts;
+  if (cur) $('#acc-server').value = cur;
+}
+const serverName = (n) => (state.servers.find((s) => s.number === n) || { name: '#' + n }).name;
+
+function renderAccounts() {
+  const a = state.settings.accounts;
+  $('#acc-list').innerHTML = a.length ? a.map((x) => `
+    <li class="acc">
+      ${accIcon(x)}
+      <div class="acc-info"><b>${esc(x.nick)}</b><span class="muted small">${esc(serverName(x.server))}${x.has_password ? ' · пароль сохранён' : ''}</span></div>
+      <button class="btn btn-accent" data-acc-play="${x.id}">Играть</button>
+      ${x.has_password ? `<button class="btn" data-acc-pass="${x.id}" title="Скопировать пароль в буфер">Пароль</button>` : ''}
+      <button class="btn" data-acc-edit="${x.id}">Изменить</button>
+      <button class="btn" data-acc-del="${x.id}" title="Удалить аккаунт и пароль">✕</button>
+      ${x.note ? `<div class="acc-note">${esc(x.note)}</div>` : ''}
+    </li>`).join('') : '<li class="acc-empty"><b>＋</b>Аккаунтов пока нет.<br>Заполните форму справа: ник, сервер и, если хотите, пароль.</li>';
+  syncAccount();
+}
+const accIcon = (a) => { const s = state.servers.find((x) => x.number === a.server); return s ? srvIcon(s) : `<span class="srv-ic"><i>${a.server}</i></span>`; };
+
+// Аккаунт, которому соответствует введённый ник (сначала — на выбранном сервере)
+function currentAccount() {
+  const nick = currentNick(), l = state.settings ? state.settings.accounts : [];
+  return l.find((x) => x.nick === nick && state.selected && x.server === state.selected.number) || l.find((x) => x.nick === nick) || null;
+}
+// Буква-аватар и заметка под ником
+function syncAccount() {
+  const nick = currentNick(), a = currentAccount();
+  $('#avatar').textContent = nick ? nick[0] : '?';
+  const n = $('#acc-note-show');
+  n.hidden = !(a && a.note);
+  n.textContent = a ? a.note : '';
+}
+
+// ---------- всплывающие списки ----------
+function placePop(pop, anchor, w) {
+  pop.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  pop.style.width = (w || r.width) + 'px';
+  pop.style.left = Math.max(8, Math.min(r.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 8)) + 'px';
+  const down = r.bottom + 8 + pop.offsetHeight <= innerHeight - 8;
+  pop.style.top = Math.max(8, down ? r.bottom + 8 : r.top - pop.offsetHeight - 8) + 'px';
+}
+function closePops() { $$('.pop').forEach((p) => { p.hidden = true; }); $$('.open-pop').forEach((b) => b.classList.remove('open-pop')); }
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('.pop, #acc-open, .psel')) closePops(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePops(); });
+window.addEventListener('resize', closePops);
+
+$('#acc-open').addEventListener('click', () => {
+  const pop = $('#acc-pop');
+  if (!pop.hidden) { closePops(); return; }
+  const cur = currentAccount();
+  pop.innerHTML = '<div class="pop-head">Мои аккаунты</div><div class="pop-list">' + (state.settings.accounts.map((a) => `
+    <button class="pop-acc ${cur && cur.id === a.id ? 'on' : ''}" data-pick="${esc(a.id)}">${accIcon(a)}
+      <span class="grow"><b>${esc(a.nick)}</b><small>${esc(serverName(a.server))}${a.has_password ? ' · пароль сохранён' : ''}</small>${a.note ? `<em>${esc(a.note)}</em>` : ''}</span>
+      ${cur && cur.id === a.id ? '<i class="tick">✓</i>' : ''}</button>`).join('') || '<div class="pop-empty">Сохранённых аккаунтов пока нет</div>')
+    + '</div><div class="pop-foot"><button class="btn btn-blue" data-acc-add>＋ Добавить аккаунт</button><button class="btn" data-goto="accounts">Управлять</button></div>';
+  placePop(pop, pop.ownerDocument.querySelector('.acc-card'));
+  $('#acc-open').classList.add('open-pop');
+});
+$('#acc-pop').addEventListener('click', (e) => {
+  const p = e.target.closest('[data-pick]');
+  if (p) pickAccount(state.settings.accounts.find((a) => a.id === p.dataset.pick));
+  else if (e.target.closest('[data-acc-add]')) accAdd(true);
+  else if (!e.target.closest('[data-goto]')) return;
+  closePops();
+});
+
+// Красивая замена системного <select>: сам select остаётся в форме, мы только рисуем его
+function prettySelect(sel) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'input psel';
+  sel.hidden = true; sel.after(b);
+  const row = (o) => `${o.dataset.icon ? `<span class="srv-ic sm"><img src="${esc(o.dataset.icon)}" alt=""></span>` : ''}<span class="grow">${esc(o.textContent)}</span>`;
+  const draw = () => { const o = sel.options[sel.selectedIndex]; b.innerHTML = (o ? row(o) : '<span class="grow">—</span>') + '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>'; };
+  const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  Object.defineProperty(sel, 'value', { get() { return proto.get.call(this); }, set(v) { proto.set.call(this, v); draw(); } });
+  new MutationObserver(draw).observe(sel, { childList: true });
+  sel.addEventListener('change', draw);
+  b.addEventListener('click', (e) => {
+    e.preventDefault();
+    const pop = $('#sel-pop');
+    if (b.classList.contains('open-pop')) { closePops(); return; }
+    closePops();
+    const opts = [...sel.options];
+    pop.innerHTML = (opts.length > 10 ? '<input class="input pop-search" placeholder="Найти…" spellcheck="false">' : '') + '<div class="pop-list"></div>';
+    const list = pop.querySelector('.pop-list');
+    const fill = (q) => { list.innerHTML = opts.filter((o) => o.textContent.toLowerCase().includes(q)).map((o) => `<button class="pop-opt ${o.value === sel.value ? 'on' : ''}" data-v="${esc(o.value)}">${row(o)}</button>`).join('') || '<div class="pop-empty">Ничего не найдено</div>'; };
+    fill('');
+    list.onclick = (ev) => { const o = ev.target.closest('[data-v]'); if (!o) return; sel.value = o.dataset.v; sel.dispatchEvent(new Event('change')); closePops(); };
+    const s = pop.querySelector('.pop-search');
+    if (s) s.oninput = () => fill(s.value.trim().toLowerCase());
+    placePop(pop, b);
+    b.classList.add('open-pop');
+    if (s) s.focus();
+    list.querySelector('.on')?.scrollIntoView({ block: 'center' });
+  });
+  draw();
+}
+['#acc-server', '#mem', '#cdn'].forEach((s) => prettySelect($(s)));
+
+// Открыть форму нового аккаунта: подставляем текущий ник и сервер, чтобы осталось нажать «Сохранить»
+function accAdd(prefill) {
+  document.querySelector('.tab[data-tab="accounts"]').click();
+  accForm(null);
+  const nick = currentNick();
+  if (prefill && nick && !state.settings.accounts.some((x) => x.nick === nick)) $('#acc-nick').value = nick;
+  if (state.selected) $('#acc-server').value = state.selected.number;
+  const f = $('#acc-form');
+  f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash');
+  ($('#acc-nick').value ? $('#acc-pass') : $('#acc-nick')).focus();
+  setStatus($('#acc-status'), 'Впишите ник и нажмите «Сохранить». Пароль — по желанию.');
+}
+$('#acc-add').addEventListener('click', () => accAdd(false));
+$('#acc-quick').addEventListener('click', () => accAdd(true));
+
+function accForm(x) {
+  $('#acc-id').value = x ? x.id : '';
+  $('#acc-nick').value = x ? x.nick : '';
+  $('#acc-note').value = x ? x.note : '';
+  $('#acc-pass').value = '';
+  if (x) $('#acc-server').value = x.server;
+  $('#acc-form-title').textContent = x ? 'Изменить аккаунт' : 'Новый аккаунт';
+}
+
+$('#acc-save').addEventListener('click', async () => {
+  const account = { id: $('#acc-id').value, nick: $('#acc-nick').value.trim(), server: +$('#acc-server').value || 1, note: $('#acc-note').value.trim(), has_password: false };
+  try {
+    state.settings = await invoke('account_save', { account, password: $('#acc-pass').value || null });
+    renderAccounts(); accForm(null);
+    setStatus($('#acc-status'), 'Аккаунт сохранён. Выбирайте его в списке слева или кнопкой со стрелкой у ника.' + (account.id ? '' : ' Если персонажа ещё нет — нажмите «Играть» и пройдите регистрацию в игре.'), 'ok');
+  } catch (e) { setStatus($('#acc-status'), String(e), 'err'); }
+});
+$('#acc-new').addEventListener('click', () => accForm(null));
+
+$('#acc-list').addEventListener('click', async (e) => {
+  const id = (k) => e.target.closest(`[data-${k}]`)?.dataset[k.replace(/-(\w)/g, (_, c) => c.toUpperCase())];
+  const acc = (i) => state.settings.accounts.find((a) => a.id === i);
+  let i;
+  if ((i = id('acc-edit'))) accForm(acc(i));
+  else if ((i = id('acc-del'))) {
+    if (!confirm('Удалить аккаунт и его сохранённый пароль?')) return;
+    state.settings = await invoke('account_delete', { id: i }); renderAccounts();
+  } else if ((i = id('acc-pass'))) {
+    const p = await invoke('account_password', { id: i });
+    if (p) { await navigator.clipboard.writeText(p); setStatus($('#acc-status'), 'Пароль скопирован. Вставьте его в игре (Ctrl+V).', 'ok'); }
+  } else if ((i = id('acc-play'))) {
+    pickAccount(acc(i));
+    $$('.tab')[0].click();
+    $('#play-btn').click();
+  }
+});
+
+function pickAccount(a) {
+  if (!a) { syncAccount(); return; }
+  $('#nick').value = a.nick; $('#mini-nick').value = a.nick; state.settings.nick = a.nick;
+  const srv = state.servers.find((s) => s.number === a.server);
+  if (srv) { state.selected = srv; state.settings.last_server = srv.number; }
+  saveSettings(); renderServers(); renderSelected(); renderMini();
+  syncAccount();
+  setStatus($('#play-status'), 'Готово к запуску игры');
+}
+
+// ---------- файлы игры ----------
+let lastScan = null;
+async function runScan(onlyBase) {
+  const st = $('#upd-status');
+  $('#dl-btn').disabled = true; $('#upd-list').innerHTML = '';
+  setStatus(st, 'Скачиваю список файлов с CDN Аризоны…');
+  try {
+    lastScan = await invoke('check_files', { onlyBase });
+    const r = lastScan;
+    setStatus(st, `Проверено ${r.total}, в порядке ${r.ok}, отличается ${r.changed.length} (${fmtMB(r.download_bytes)}). CDN: ${r.cdn}`, r.changed.length ? '' : 'ok');
+    $('#upd-list').innerHTML = r.changed.slice(0, 500).map((c) => `<li><span>${esc(c.path)}</span><span class="muted">${esc(c.reason)}</span><span>${fmtMB(c.size)}</span></li>`).join('');
+    $('#dl-btn').disabled = !r.changed.length;
+    $('#dl-btn').textContent = r.changed.length ? `Скачать изменённые (${r.changed.length}, ${fmtMB(r.download_bytes)})` : 'Скачать изменённые';
+  } catch (e) { setStatus(st, String(e), 'err'); }
+}
+$('#chk-base').addEventListener('click', () => runScan(true));
+$('#chk-all').addEventListener('click', () => runScan(false));
+$('#dl-btn').addEventListener('click', async () => {
+  if (!lastScan) return;
+  const st = $('#upd-status');
+  $('#dl-btn').disabled = true;
+  try {
+    const n = await invoke('download_files', { paths: lastScan.changed.map((c) => c.path) });
+    setStatus(st, `Скачано и проверено файлов: ${n}`, 'ok');
+    $('#upd-list').innerHTML = '';
+  } catch (e) { setStatus(st, 'Ошибка докачки: ' + e, 'err'); $('#dl-btn').disabled = false; }
+});
+if (T) T.event.listen('upd-progress', ({ payload: p }) => {
+  const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+  $('#upd-bar').style.width = pct + '%';
+  $('#dock-line').style.width = pct + '%';
+  if (p.stage === 'download') setStatus($('#upd-status'), `Скачиваю ${p.file} — ${fmtMB(p.done)} из ${fmtMB(p.total)}`);
+  else if (p.file) setStatus($('#upd-status'), `Проверяю ${p.done} из ${p.total}: ${p.file}`);
+});
+
+// ---------- лента arz-wiki ----------
+async function loadFeed() {
+  let f = await invoke('get_feed');
+  if (f.news.length || f.scripts.length) cache.set('feed', f);
+  else {
+    const c = cache.get('feed');
+    if (c) f = c.v;
+    else toast('wiki', 'err', 'Статьи arz-wiki.com не загрузились', 'Проверьте интернет или VPN.', { label: 'Повторить', run: () => loadFeed().catch(() => {}) });
+  }
+  if (!f.news.length) f.news = f.posts;
+  state.feed = f;
+  const date = (d) => (d ? new Date(d).toLocaleDateString('ru') : '');
+  $('#news-grid').innerHTML = f.news.length
+    ? f.news.slice(0, 12).map((n) => `<div class="news-card" data-url="${esc(n.url)}">
+        <div class="news-cover">${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy">` : ''}</div>
+        <div class="news-body"><div class="news-title">${esc(n.title)}</div>
+        <div class="news-meta">${n.tag ? `<span class="news-tag">${esc(n.tag)}</span>` : ''}<span>${date(n.date)}</span></div></div></div>`).join('')
+    : '<div class="muted">Статьи не загрузились. Их можно читать на <a data-url="https://arz-wiki.com/articles/">arz-wiki.com</a>.</div>';
+  // Главная: две свежие новости карточками
+  $('#home-news').innerHTML = f.news.some((n) => n.image)
+    ? f.news.filter((n) => n.image).slice(0, 3).map((n) => `<div class="slide" data-url="${esc(n.url)}">
+        ${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy">` : ''}<span>${esc(n.title)}</span></div>`).join('')
+    : f.posts.length
+      ? f.posts.slice(0, 3).map((n) => `<div class="slide text" data-url="${esc(n.url)}"><span>${esc(n.title)}</span><em>${date(n.date)}</em></div>`).join('')
+      : ['Скрипты и моды|https://arz-wiki.com/scripts/|каталог с описаниями', 'Гайды для новичков|https://arz-wiki.com/articles/|заработок, работы, семьи', 'Канал @arizona_wiki|https://t.me/arizona_wiki|новости первыми']
+          .map((x) => x.split('|')).map(([t, u, d]) => `<div class="slide text" data-url="${u}"><span>${t}</span><em>${d}</em></div>`).join('');
+  // Свой фон с нашего сервера (если задан в ленте) важнее арта обновления
+  if (f.background) { state.ownBg = f.background; setPhoto(); }
+  setSeason(f.theme);
+  const seen = state.settings.seen_scripts || {};
+  let fresh = 0;
+  $('#feed-scripts').innerHTML = f.scripts.length
+    ? f.scripts.slice(0, 8).map((p) => {
+        const isNew = seen[p.id] !== p.version;
+        if (isNew) fresh++;
+        return `<div class="news-card" data-url="${esc(p.url)}"><div class="news-cover">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : ''}</div>
+          <div class="news-body"><div class="news-title">${esc(p.title)}</div><div class="news-meta">${isNew ? '<span class="news-tag new">новое</span>' : ''}${p.version ? `<span>v${esc(p.version)}</span>` : ''}<span>${date(p.date)}</span></div></div></div>`;
+      }).join('')
+    : '<div class="muted">Скрипты не загрузились. <a data-url="https://arz-wiki.com/arz-rp/scripts/">Открыть на сайте</a></div>';
+  $('#scripts-new').hidden = !fresh;
+  $('#scripts-new').textContent = fresh;
+  // Отмечаем увиденными при клике по ленте скриптов
+  $('#feed-scripts').onclick = () => {
+    f.scripts.forEach((p) => { seen[p.id] = p.version; });
+    state.settings.seen_scripts = seen; saveSettings();
+    $('#scripts-new').hidden = true;
+    $$('#feed-scripts .new').forEach((x) => x.remove());
+  };
+}
+
+// ---------- окно: своя рамка, мини-режим ----------
+document.addEventListener('click', async (e) => {
+  const w = e.target.closest('[data-win]'), m = e.target.closest('[data-mode]');
+  if (w) invoke('win_action', { action: w.dataset.win });
+  if (m) {
+    const mode = m.dataset.mode;
+    document.body.classList.toggle('mode-mini', mode === 'mini');
+    state.settings.ui_mode = mode;
+    await invoke('set_mode', { mode });
+    if (mode === 'mini') refreshKill();
+  }
+});
+if (T) {
+  const cw = T.window.getCurrentWindow();
+  const syncMax = async () => document.body.classList.toggle('maximized', await cw.isMaximized());
+  cw.onResized(syncMax);
+}
+
+function renderMini() {
+  const total = state.servers.reduce((a, s) => a + s.online, 0);
+  $('#mini-online').textContent = total ? total.toLocaleString('ru') : '—';
+  const x = state.selected;
+  $('#mini-srv-name').textContent = x ? x.name : 'выберите';
+  $('#mini-srv-num').textContent = x ? String(x.number).padStart(2, '0') : '';
+  $('#mini-srv-online').textContent = x ? x.online : '';
+  $('#mini-list').innerHTML = state.servers.map((s) => `<li data-mini-n="${s.number}" class="${x && x.number === s.number ? 'on' : ''}">
+    <span>${s.number}</span><b>${esc(s.name)}</b><em>${s.online}</em></li>`).join('');
+}
+$('#mini-srv-btn').addEventListener('click', () => { $('#mini-list').hidden = !$('#mini-list').hidden; });
+$('#mini-list').addEventListener('click', (e) => {
+  const li = e.target.closest('[data-mini-n]');
+  if (!li) return;
+  state.selected = state.servers.find((s) => s.number === +li.dataset.miniN);
+  state.settings.last_server = state.selected.number; saveSettings();
+  $('#mini-list').hidden = true;
+  renderMini(); renderServers(); renderSelected();
+});
+document.addEventListener('click', (e) => { if (!e.target.closest('#mini-select')) $('#mini-list').hidden = true; });
+$('#mini-nick').addEventListener('input', (e) => { $('#nick').value = e.target.value; state.settings.nick = e.target.value.trim(); saveSettings(); });
+
+$('#mini-start').addEventListener('click', async () => {
+  const b = $('#mini-start');
+  b.disabled = true; b.querySelector('.spinner').hidden = false;
+  const ok = await doLaunch($('#mini-status'));
+  setTimeout(() => { b.disabled = false; b.querySelector('.spinner').hidden = true; refreshKill(); }, ok ? 4000 : 0);
+});
+async function refreshKill() {
+  const n = await invoke('game_count');
+  $('#kill-badge').hidden = !n;
+  $('#kill-badge').textContent = n;
+  $('#running').hidden = !n;
+  $('#running-text').textContent = n > 1 ? `Игра запущена · окон: ${n}` : 'Игра запущена';
+  return n;
+}
+async function killGame(st) {
+  const cnt = await invoke('game_count');
+  if (!cnt) { setStatus(st, 'Игра не запущена'); return; }
+  if (!confirm(cnt > 1 ? `Запущено копий игры: ${cnt}. Закрыть все?` : 'Принудительно закрыть игру? Несохранённое в игре пропадёт.')) return;
+  const n = await invoke('game_kill');
+  setStatus(st, n ? `Закрыто процессов gta_sa.exe: ${n}` : 'Игра не запущена');
+  setTimeout(refreshKill, 800);
+}
+$('#running').addEventListener('click', () => killGame($('#play-status')));
+$('#mini-kill').addEventListener('click', () => killGame($('#mini-status')));
+setInterval(() => { if (document.body.classList.contains('mode-mini')) refreshKill(); }, 3000);
+
+// ---------- автообновление лаунчера ----------
+// auto — при запуске: ставим сами, если игра не запущена. Одну версию сами пробуем только раз, чтобы не зациклиться.
+async function checkUpdate(auto = false, manual = false) {
+  const r = await invoke('check_update');
+  $('#ver-line').textContent = `версия ${r.current}`;
+  if (!r.available) {
+    if (manual) r.error ? toast('upd', 'err', 'Не удалось проверить обновления', 'Проверьте интернет или VPN.') : toast('upd', 'ok', 'У вас последняя версия', `arz-wiki launcher ${r.current}`, null, 5000);
+    return;
+  }
+  const v = r.available.version;
+  $('#update-text').textContent = `Вышла версия ${v} (у вас ${r.current}).${r.available.notes ? ' ' + r.available.notes : ''}`;
+  $('#update-bar').hidden = false;
+  setStatus($('#mini-status'), `Доступна версия ${v} — откройте полное окно и нажмите «Обновить»`);
+  if (auto && ui.get('autoupd', true) && localStorage.getItem('arzUpdTried') !== v && !(await invoke('game_count'))) {
+    localStorage.setItem('arzUpdTried', v);
+    toast('upd', 'info', `Ставлю обновление ${v}`, 'Лаунчер перезапустится сам.', null, 0);
+    $('#update-btn').click();
+  }
+}
+$('#upd-check').addEventListener('click', () => checkUpdate(false, true).catch(() => {}));
+$('#ui-autoupd').addEventListener('change', (e) => ui.set('autoupd', e.target.checked));
+$('#update-btn').addEventListener('click', async () => {
+  $('#update-btn').disabled = true;
+  $('#update-text').textContent = 'Скачиваю и проверяю подпись…';
+  try { await invoke('install_update'); } catch (e) { console.warn(e); toastHide('upd'); toast('upd', 'err', 'Обновление не установилось', 'Осталась прежняя версия. Попробуйте ещё раз чуть позже.'); $('#update-text').textContent = 'Обновление не установилось: ' + e; $('#update-btn').disabled = false; }
+});
+
+window.addEventListener('error', (e) => { const el = $('#play-status'); if (el) setStatus(el, 'Ошибка интерфейса: ' + e.message, 'err'); });
+window.addEventListener('unhandledrejection', (e) => { const el = $('#play-status'); if (el) setStatus(el, 'Ошибка: ' + (e.reason && e.reason.message || e.reason), 'err'); });
+
+// ---------- сцена «Неон-Аризона» ----------
+(function scene() {
+  const stars = $('#stars');
+  if (stars) {
+    let h = '';
+    for (let i = 0; i < 140; i++) {
+      const x = Math.random() * 1600, y = Math.random() * 470, r = Math.random() < 0.12 ? 1.8 : 0.9 + Math.random() * 0.6;
+      h += `<circle cx="${x.toFixed(0)}" cy="${y.toFixed(0)}" r="${r.toFixed(1)}" fill="#fff" opacity="${(0.35 + Math.random() * 0.6).toFixed(2)}"${Math.random() < 0.25 ? ' class="tw" style="animation-delay:' + (Math.random() * 4).toFixed(1) + 's"' : ''}/>`;
+    }
+    stars.innerHTML = h;
+  }
+  // та же сцена в мини-режиме
+  const svg = document.querySelector('#bg .scene');
+  if (svg) $('#mini-bg').appendChild(svg.cloneNode(true));
+  const mi = document.createElement('img'); mi.id = 'mini-bg-img'; mi.alt = ''; $('#mini-bg').appendChild(mi);
+  // параллакс от мыши
+  let tx = 0, ty = 0, cx = 0, cy = 0;
+  document.addEventListener('mousemove', (e) => { tx = e.clientX / innerWidth - 0.5; ty = e.clientY / innerHeight - 0.5; });
+  const layers = $$('.scene .layer');
+  const photo = $('#bg-img');
+  (function tick() {
+    cx += (tx - cx) * 0.06; cy += (ty - cy) * 0.06;
+    photo.style.transform = `translate(${(-cx * 22).toFixed(2)}px, ${(-cy * 14).toFixed(2)}px)`;
+    for (const l of layers) { const d = +l.dataset.depth; l.setAttribute('transform', `translate(${(-cx * d).toFixed(2)} ${(-cy * d * 0.5).toFixed(2)})`); }
+    requestAnimationFrame(tick);
+  })();
+})();
+
+// Сезон: снег зимой (декабрь–февраль) или по команде с сайта (theme: "snow" / "none").
+let snowOn = false;
+function setSeason(theme) {
+  const m = new Date().getMonth();
+  state.theme = theme || state.theme || 'auto';
+  const th = state.theme;
+  const want = ui.get('snow', true) && (th === 'snow' || (th === 'auto' && (m === 11 || m <= 1)));
+  $('#snow').hidden = !want;
+  if (want && !snowOn) startSnow();
+  if (!want) snowOn = false;
+}
+function startSnow() {
+  snowOn = true;
+  const c = $('#snow'), g = c.getContext('2d');
+  let flakes = [];
+  const fit = () => { c.width = innerWidth; c.height = innerHeight; flakes = Array.from({ length: Math.round(innerWidth / 14) }, () => ({ x: Math.random() * c.width, y: Math.random() * c.height, r: 1 + Math.random() * 2.2, v: 0.4 + Math.random() * 1.0, w: Math.random() * 6.28 })); };
+  fit(); addEventListener('resize', fit);
+  (function fall() {
+    g.clearRect(0, 0, c.width, c.height);
+    if (!snowOn) return;
+    g.fillStyle = 'rgba(255,255,255,.8)';
+    for (const f of flakes) {
+      f.y += f.v; f.w += 0.01; f.x += Math.sin(f.w) * 0.3;
+      if (f.y > c.height) { f.y = -4; f.x = Math.random() * c.width; }
+      g.beginPath(); g.arc(f.x, f.y, f.r, 0, 6.28); g.fill();
+    }
+    requestAnimationFrame(fall);
+  })();
+}
+setSeason('auto');
+
+// Счётчик онлайна «перелистывается» к новому значению
+function countUp(el, to) {
+  const from = +(el.dataset.v || 0); el.dataset.v = to;
+  const t0 = performance.now(), dur = from ? 700 : 1200;
+  (function step(t) {
+    const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = Math.round(from + (to - from) * e).toLocaleString('ru');
+    if (k < 1) requestAnimationFrame(step);
+  })(t0);
+}
+
+// График общего онлайна за сутки — по почасовым точкам из API Аризоны
+function drawHistory(servers) {
+  const by = {};
+  servers.forEach((s) => (s.plot || []).forEach(([tm, on]) => { const h = Math.round(tm / 3600); (by[h] = by[h] || [0, 0]); by[h][0] += on; by[h][1]++; }));
+  // берём только часы, где отметились почти все серверы
+  const pts = Object.entries(by).filter(([, v]) => v[1] >= servers.length * 0.8).map(([h, v]) => [+h, v[0]]).sort((a, b) => a[0] - b[0]);
+  $('#spark').toggleAttribute('hidden', pts.length < 3); // у SVG нет свойства hidden
+  if (pts.length < 3) { $('#spark-cap').textContent = ''; return; }
+  const ys = pts.map((p) => p[1]), min = Math.min(...ys), max = Math.max(...ys), t0 = pts[0][0], span = pts[pts.length - 1][0] - t0;
+  $('#spark-line').setAttribute('points', pts.map(([h, y]) => `${((h - t0) / span * 160).toFixed(1)},${(37 - (y - min) / Math.max(1, max - min) * 33).toFixed(1)}`).join(' '));
+  const pk = pts.find((p) => p[1] === max);
+  $('#spark-cap').textContent = `пик за сутки ${max.toLocaleString('ru')} в ${clock(pk[0] * 3600000)}`;
+}
+
+// ---------- старт ----------
+(async () => {
+  try { await loadSettings(); } catch (e) { setStatus($('#play-status'), 'Настройки: ' + e, 'err'); return; }
+  loadServers(true);
+  loadFeed().catch(() => {});
+  loadOfficial().catch(() => {});
+  invoke('app_version').then((v) => { $('#ver-line').textContent = 'версия ' + v; });
+  checkUpdate(true).catch(() => {});
+  setInterval(() => checkUpdate().catch(() => {}), 3 * 3600000);
+  const tab = await invoke('start_tab');
+  if (tab === 'settings') drawer(true);
+  else if (tab === 'accpop') $('#acc-open').click();
+  else if (tab) { const b = document.querySelector(`.tab[data-tab="${tab === 'play' ? 'home' : tab}"]`); if (b) b.click(); }
+  refreshKill().catch(() => {});
+  trackGame();
+  setInterval(() => loadServers(false), 60000);
+  setInterval(() => loadOfficial().catch(() => {}), 30 * 60000);
+})();
+
+// ---------- официальные новости Arizona RP и фон-обновление ----------
+function setPhoto() {
+  const src = state.ownBg || (ui.get('photo', true) && state.official && state.official.news[0] ? state.official.news[0].image : '');
+  const bg = $('#bg'), mbg = $('#mini-bg');
+  if (!src) { bg.classList.remove('photo'); mbg.classList.remove('photo'); return; }
+  for (const [im, box] of [[$('#bg-img'), bg], [$('#mini-bg-img'), mbg]]) {
+    if (!im) continue;
+    if (im.dataset.src === src) { box.classList.add('photo'); continue; }
+    im.dataset.src = src;
+    im.onload = () => box.classList.add('photo');
+    im.onerror = () => box.classList.remove('photo');
+    im.src = src;
+  }
+}
+async function loadOfficial() {
+  const o = await invoke('get_official');
+  if (o.news.length) cache.set('official', o);
+  else if (state.official) return; // сеть моргнула — оставляем то, что уже показано
+  else { const c = cache.get('official'); if (c) Object.assign(o, c.v); }
+  state.official = o;
+  const top = o.news[0];
+  if (top) {
+    $('#hero-kick').textContent = 'СЕЙЧАС В ИГРЕ';
+    $('#hero-date').textContent = top.date;
+    $('#hero-title').textContent = top.title;
+    $('#hero-desc').textContent = top.description;
+  }
+  if (state.servers.length) renderPromos();
+  $('#off-grid').innerHTML = o.news.length
+    ? o.news.map((n, i) => `<div class="off" data-url="${esc(n.url)}" title="Открыть новость на arizona-rp.com">
+        ${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy">` : ''}
+        ${i === 0 ? '<span class="off-now">ТЕКУЩЕЕ ОБНОВЛЕНИЕ</span>' : ''}
+        <div class="off-body"><div class="off-date">${esc(n.date)}</div><div class="off-title">${esc(n.title)}</div><div class="off-desc">${esc(n.description)}</div></div></div>`).join('')
+    : `<div class="muted">Не удалось загрузить новости. Проверьте интернет или откройте <a data-url="https://arizona-rp.com/">arizona-rp.com</a>.</div>`;
+  setPhoto();
+}
+$('#ui-photo').addEventListener('change', (e) => { ui.set('photo', e.target.checked); setPhoto(); });
+$('#ui-snow').addEventListener('change', (e) => { ui.set('snow', e.target.checked); setSeason(); });
+
+// ---------- поиск по arz-wiki.com ----------
+$('#wiki-search').addEventListener('keydown', (e) => {
+  const q = e.target.value.trim();
+  if (e.key !== 'Enter' || !q) return;
+  openUrl('https://arz-wiki.com/?s=' + encodeURIComponent(q));
+  e.target.select();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && (e.key === 'k' || e.key === 'f' || e.key === 'л' || e.key === 'а')) { e.preventDefault(); $('#wiki-search').focus(); }
+});
+
+// ---------- PayDay: в начале каждого часа ----------
+function tickPayday() {
+  const d = new Date(), left = 3600 - (d.getMinutes() * 60 + d.getSeconds());
+  const el = $('#payday');
+  el.textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+  el.classList.toggle('soon', left <= 300);
+}
+tickPayday(); setInterval(tickPayday, 1000);
+
+// ---------- время в игре на этом ПК ----------
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const fmtMin = (m) => (m < 60 ? `${Math.round(m)} мин` : `${Math.floor(m / 60)} ч ${String(Math.round(m % 60)).padStart(2, '0')} мин`);
+function playLog() { try { return JSON.parse(localStorage.getItem('arzPlay') || '{}'); } catch (e) { return {}; } }
+function showPlaytime() {
+  const log = playLog();
+  let week = 0;
+  for (let i = 0; i < 7; i++) week += log[dayKey(new Date(Date.now() - i * 864e5))] || 0;
+  $('#playtime').textContent = fmtMin(log[dayKey()] || 0);
+  $('#playtime').parentElement.title = `За 7 дней: ${fmtMin(week)}. Считается, пока игра запущена на этом ПК.`;
+}
+function trackGame() {
+  showPlaytime();
+  const STEP = 30; // секунд
+  setInterval(async () => {
+    let n = 0;
+    try { n = await refreshKill(); } catch (e) { return; }
+    if (!n) return;
+    const log = playLog(), k = dayKey();
+    log[k] = (log[k] || 0) + STEP / 60;
+    for (const d of Object.keys(log)) if (Date.now() - new Date(d).getTime() > 40 * 864e5) delete log[d];
+    localStorage.setItem('arzPlay', JSON.stringify(log));
+    showPlaytime();
+  }, STEP * 1000);
+}

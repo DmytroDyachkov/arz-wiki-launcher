@@ -1,0 +1,9 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+*.log
+tools/env.sh
+src-tauri/icons/android/
+src-tauri/icons/ios/
+*.hex
+update.json
