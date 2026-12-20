@@ -38,7 +38,7 @@ pub fn free_space(p: &Path) -> Option<u64> {
     (ok != 0).then_some(free)
 }
 
-fn gb(b: u64) -> String {
+pub fn gb(b: u64) -> String {
     format!("{:.1} ГБ", b as f64 / 1073741824.0)
 }
 
@@ -118,6 +118,22 @@ pub fn script_toggle(game_dir: &Path, file: &str, on: bool) -> Result<(), String
         return Err(format!("Файл {} уже есть", to.file_name().unwrap_or_default().to_string_lossy()));
     }
     std::fs::rename(from, to).map_err(|e| format!("Не получилось: {e}. Возможно, игра запущена."))
+}
+
+/// Включает скрипты из списка и выключает остальные. files = None — включить все. Возвращает (включено, выключено).
+pub fn apply_set(game_dir: &Path, files: Option<&[String]>) -> Result<(usize, usize), String> {
+    let (mut on, mut off, mut bad) = (0, 0, vec![]);
+    for s in crate::scripts::scan_local(game_dir)? {
+        let want = files.map(|l| l.iter().any(|f| f.to_lowercase() == s.file.to_lowercase())).unwrap_or(true);
+        if want == s.off {
+            if let Err(e) = script_toggle(game_dir, &s.file, want) {
+                bad.push(format!("{}: {e}", s.file));
+                continue;
+            }
+        }
+        if want { on += 1 } else { off += 1 }
+    }
+    if bad.is_empty() { Ok((on, off)) } else { Err(bad.join("\n")) }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -300,6 +316,9 @@ pub fn log_errors(log: &str) -> Vec<String> {
     v
 }
 
+/// Установщики Microsoft, которые лежат в папке игры (их кладёт туда сама Аризона).
+pub const DRIVERS: [(&str, &str); 2] = [("vc", "drivers\\vc_redist17.x86.exe"), ("dx", "drivers\\dxwebsetup.exe")];
+
 pub fn diagnose(game_dir: &str, running: u32) -> Vec<Check> {
     let mut v = vec![];
     let dir = Path::new(game_dir.trim());
@@ -334,13 +353,13 @@ pub fn diagnose(game_dir: &str, running: u32) -> Vec<Check> {
     if vc {
         v.push(chk("ok", "Visual C++ x86 установлен", "Библиотеки 2015–2022 на месте.".into(), ""));
     } else {
-        v.push(chk("bad", "Нет Visual C++ x86", "Игре нужны 32-битные библиотеки Visual C++ 2015–2022. Скачайте vc_redist.x86.exe с сайта Microsoft.".into(), "https://aka.ms/vs/17/release/vc_redist.x86.exe"));
+        v.push(chk("bad", "Нет Visual C++ x86", "Игре нужны 32-битные библиотеки Visual C++ 2015–2022.".into(), if dir.join(DRIVERS[0].1).exists() { "driver:vc" } else { "https://aka.ms/vs/17/release/vc_redist.x86.exe" }));
     }
     let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     if Path::new(&win).join("SysWOW64\\d3dx9_43.dll").exists() || Path::new(&win).join("SysWOW64\\d3dx9_25.dll").exists() {
         v.push(chk("ok", "DirectX 9 установлен", "Библиотеки d3dx9 найдены.".into(), ""));
     } else {
-        v.push(chk("warn", "Не найден DirectX 9", "Если игра вылетает с ошибкой d3dx9, установите DirectX End-User Runtime с сайта Microsoft.".into(), "https://www.microsoft.com/download/details.aspx?id=35"));
+        v.push(chk("warn", "Не найден DirectX 9", "Если игра вылетает с ошибкой d3dx9, установите DirectX End-User Runtime.".into(), if dir.join(DRIVERS[1].1).exists() { "driver:dx" } else { "https://www.microsoft.com/download/details.aspx?id=35" }));
     }
     if let Ok(b) = std::fs::read(dir.join("moonloader").join("moonloader.log")) {
         let e = log_errors(&crate::scripts::decode(&b));
@@ -360,26 +379,34 @@ pub struct Shot {
     pub path: String,
     pub name: String,
     pub time: u64,
+    /// "f8" — снимок экрана, "camera" — фото игровой камерой.
+    pub kind: String,
+    /// Папка сборки, если снимок лежит в ней.
+    pub dir: String,
+    pub nick: String,
+    pub server: String,
+    pub build: String,
 }
 
 /// Папки, где игра и SA-MP хранят снимки: «Документы» и папки сборок.
-pub fn shot_dirs(documents: Option<PathBuf>, builds: &[String]) -> Vec<PathBuf> {
+/// Папки снимков: (папка, вид, папка сборки).
+pub fn shot_dirs(documents: Option<PathBuf>, builds: &[String]) -> Vec<(PathBuf, &'static str, String)> {
     let mut v = vec![];
     if let Some(d) = documents {
         let u = d.join("GTA San Andreas User Files");
-        v.push(u.join("SAMP").join("screens"));
-        v.push(u.join("Gallery"));
+        v.push((u.join("SAMP").join("screens"), "f8", String::new()));
+        v.push((u.join("Gallery"), "camera", String::new()));
     }
     for b in builds {
-        v.push(Path::new(b.trim()).join("SAMP").join("screens"));
-        v.push(Path::new(b.trim()).join("screens"));
+        v.push((Path::new(b.trim()).join("SAMP").join("screens"), "f8", b.trim().to_string()));
+        v.push((Path::new(b.trim()).join("screens"), "f8", b.trim().to_string()));
     }
-    v.retain(|p| p.is_dir());
+    v.retain(|p| p.0.is_dir());
     v
 }
 
-pub fn list_shots(dirs: &[PathBuf]) -> Vec<Shot> {
-    let mut v: Vec<Shot> = dirs.iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()).filter_map(|e| {
+pub fn list_shots(dirs: &[(PathBuf, &str, String)]) -> Vec<Shot> {
+    let mut v: Vec<Shot> = dirs.iter().flat_map(|d| std::fs::read_dir(&d.0).into_iter().flatten().flatten().map(move |e| (e, d.1, &d.2))).filter_map(|(e, kind, dir)| {
         let p = e.path();
         let ext = p.extension()?.to_str()?.to_lowercase();
         let m = e.metadata().ok()?;
@@ -387,9 +414,9 @@ pub fn list_shots(dirs: &[PathBuf]) -> Vec<Shot> {
             return None;
         }
         let time = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
-        Some(Shot { path: p.to_string_lossy().to_string(), name: e.file_name().to_string_lossy().to_string(), time })
+        Some(Shot { path: p.to_string_lossy().to_string(), name: e.file_name().to_string_lossy().to_string(), time, kind: kind.into(), dir: dir.clone(), nick: String::new(), server: String::new(), build: String::new() })
     }).collect();
     v.sort_by(|a, b| b.time.cmp(&a.time));
-    v.truncate(1000);
+    v.truncate(5000);
     v
 }

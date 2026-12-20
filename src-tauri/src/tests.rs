@@ -323,3 +323,137 @@ async fn tools_live() {
     println!("инструментов: {}", t.len());
     assert!(t.len() >= 10 && t.iter().all(|x| x.url.starts_with("https://arz-wiki.com/")));
 }
+
+// ---------- 0.6.0 ----------
+fn fresh(name: &str) -> PathBuf {
+    let p = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// Настоящая установка, но из нескольких файлов: обрыв посреди большого файла, продолжение, варианты текстур.
+#[tokio::test]
+async fn install_stop_and_resume() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (c, base) = (client(), updater::cdn_base(0, false));
+    let all = updater::manifest(&c, &base, "default").await.unwrap();
+    let find = |p: &str| all.iter().find(|e| e.path == p).unwrap_or_else(|| panic!("нет {p}")).clone();
+    let trees = find("models/trees.img");
+    assert_eq!((trees.src.as_str(), trees.strict), ("models/trees.img_default", true));
+    assert!(!find("gta_sa.exe").strict && !find("crashes.cfg").strict);
+    let mut list: Vec<updater::Entry> = all.iter().filter(|e| e.size < 20_000).take(25).cloned().collect();
+    list.extend([find("gta_sa.exe"), trees, find("crashes.cfg"), find("$fastman92limitAdjuster.asi")]);
+    let dir = fresh("arz-install-test").join("Arizona RP");
+    let stop = AtomicBool::new(false);
+    let emit = |p: updater::Progress| if p.done > 12_000_000 { stop.store(true, Ordering::Relaxed) };
+    let e = updater::install(&emit, &c, &base, &dir, &list, &stop).await.unwrap_err();
+    assert_eq!(e, updater::STOPPED);
+    assert!(!dir.join("gta_sa.exe").exists() && dir.join(updater::MARK).exists(), "незаконченная установка не похожа на игру");
+    assert!(updater::install_dir(&dir.to_string_lossy()).is_ok(), "свою папку можно продолжить");
+    let (left, have) = updater::install_left(&dir, &list);
+    println!("после остановки: осталось {} из {}, готово {} байт", left.len(), list.len(), have);
+    // испорченный недокачанный файл должен перекачаться
+    std::fs::write(dir.join("gta_sa.exe.arzpart"), vec![7u8; 5000]).unwrap();
+    let top = std::sync::Mutex::new((0u64, 0u64));
+    updater::install(&|p| { *top.lock().unwrap() = (p.done, p.total) }, &c, &base, &dir, &list, &AtomicBool::new(false)).await.unwrap();
+    for e in &list {
+        assert_eq!(updater::md5_file(&dir.join(&e.path)).unwrap(), e.hash, "{}", e.path);
+    }
+    let t = *top.lock().unwrap();
+    assert_eq!(t.0, t.1, "счётчик дошёл до конца");
+    assert!(!dir.join(updater::MARK).exists() && updater::install_left(&dir, &list).0.is_empty());
+    assert!(updater::install_dir(&dir.to_string_lossy()).is_err(), "готовую игру не перезаписываем");
+}
+
+/// Полная установка игры: 10 ГБ, запускается отдельно (ARZ_TEST_INSTALL=папка, cargo test install_full -- --ignored).
+#[tokio::test]
+#[ignore]
+async fn install_full() {
+    let dir = updater::install_dir(&std::env::var("ARZ_TEST_INSTALL").unwrap()).unwrap();
+    let (c, base) = (client(), updater::cdn_base(0, false));
+    let list = updater::manifest(&c, &base, "default").await.unwrap();
+    let t = std::time::Instant::now();
+    let n = updater::install(&|_| {}, &c, &base, &dir, &list, &Default::default()).await.unwrap();
+    println!("скачано файлов {n} из {} за {} с", list.len(), t.elapsed().as_secs());
+    let r = updater::scan(&|_| {}, &dir, &list, false, &base);
+    assert!(r.changed.is_empty(), "{:?}", r.changed);
+    for c in extras::diagnose(&dir.to_string_lossy(), 0) { println!("{} {} — {}", c.level, c.title, c.text); }
+}
+
+#[test]
+fn install_dir_rules() {
+    for bad in ["", "D:\\", "Games", "D:\\Игры\\Arizona", "C:\\Program Files\\Arizona", "D:\\a\\..\\b", "C:\\Windows\\x"] {
+        assert!(updater::install_dir(bad).is_err(), "{bad}");
+    }
+    assert!(updater::install_dir("D:\\Games\\no-such-folder-arz\\").is_ok());
+    let d = fresh("arz-install-busy");
+    assert!(updater::install_dir(&d.to_string_lossy()).is_ok());
+    std::fs::write(d.join("x.txt"), b"1").unwrap();
+    assert!(updater::install_dir(&d.to_string_lossy()).is_err());
+}
+
+#[test]
+fn safe_launch_and_sets() {
+    let g = fresh("arz-safe-test");
+    let ml = g.join("moonloader");
+    std::fs::create_dir_all(&ml).unwrap();
+    for f in ["MoonLoader.asi", "SAMPFUNCS.asi", "cleo.asi"] { std::fs::write(g.join(f), b"x").unwrap(); }
+    assert_eq!(launch::scripts_hide(&g).unwrap(), 2);
+    assert!(!g.join("MoonLoader.asi").exists() && g.join("cleo.asi").exists());
+    launch::scripts_restore_idle(&[g.to_string_lossy().to_string()]);
+    assert!(!g.join("MoonLoader.asi").exists(), "первую минуту не возвращаем: игра ещё запускается");
+    assert_eq!(launch::scripts_restore(&g), 2);
+    assert!(g.join("MoonLoader.asi").exists() && g.join("SAMPFUNCS.asi").exists());
+
+    for f in ["a.lua", "b.lua", "c.lua.off"] { std::fs::write(ml.join(f), b"--").unwrap(); }
+    assert_eq!(extras::apply_set(&g, Some(&["B.lua".into(), "c.lua".into()])).unwrap(), (2, 1));
+    assert!(ml.join("a.lua.off").exists() && ml.join("b.lua").exists() && ml.join("c.lua").exists());
+    assert_eq!(extras::apply_set(&g, None).unwrap(), (3, 0));
+    assert_eq!(extras::apply_set(&g, Some(&[])).unwrap(), (0, 3));
+}
+
+#[test]
+fn shots_get_tags() {
+    use crate::sessions::{tag, Session, Sessions};
+    let shot = |time, dir: &str| extras::Shot { path: String::new(), name: String::new(), time, kind: "f8".into(), dir: dir.into(), nick: String::new(), server: String::new(), build: String::new() };
+    let ses = |start, end, nick: &str, dir: &str| Session { pid: 1, start, end, nick: nick.into(), server: "Tucson".into(), build: "Зимняя".into(), dir: dir.into() };
+    let list = [ses(1_000_000, 2_000_000, "Aa_Bb", "D:\\g1"), ses(1_500_000, 3_000_000, "Cc_Dd", "D:\\g2")];
+    let mut s = [shot(1_200_000, ""), shot(1_700_000, ""), shot(1_700_000, "D:\\g2\\"), shot(9_000_000, "")];
+    tag(&mut s, &list);
+    assert_eq!((s[0].nick.as_str(), s[0].server.as_str(), s[0].build.as_str()), ("Aa_Bb", "Tucson", "Зимняя"));
+    assert_eq!((s[1].nick.as_str(), s[1].server.as_str()), ("", "Tucson"), "два ника сразу — ник не угадываем");
+    assert_eq!(s[2].nick, "Cc_Dd");
+    assert_eq!(s[3].server, "");
+    // журнал переживает перезапуск лаунчера
+    let p = fresh("arz-ses-test").join("sessions.json");
+    Sessions::load(p.clone()).add(ses(5, 5, "Aa_Bb", "D:\\g1"));
+    Sessions::load(p.clone()).tick(&[1], 90_000);
+    assert_eq!(Sessions::load(p).list.lock().unwrap()[0].end, 90_000);
+}
+
+#[test]
+fn settings_move_to_new_pc() {
+    use crate::settings::*;
+    use crate::transfer;
+    let g = fresh("arz-move-test");
+    std::fs::write(g.join("gta_sa.exe"), b"x").unwrap();
+    let b = |id: &str, name: &str, dir: &str| Build { id: id.into(), name: name.into(), dir: dir.into(), sets: vec![ScriptSet { name: "Капт".into(), files: vec!["a.lua".into()] }], ..Default::default() };
+    let a = |id: &str, nick: &str, build: &str| Account { id: id.into(), nick: nick.into(), server: 5, build: build.into(), has_password: true, ..Default::default() };
+    let old = Settings { nick: "Aa_Bb".into(), server_password: "secret".into(), accounts: vec![a("1", "Aa_Bb", "b1"), a("2", "Cc_Dd", "b2")], builds: vec![b("b1", "Основная", &g.to_string_lossy()), b("b2", "Летняя", "Z:\\нет")], favorites: vec![3], ..Default::default() };
+    let f = g.join("s.json");
+    std::fs::write(&f, serde_json::to_vec(&transfer::export(&old, [("snow".to_string(), false)].into())).unwrap()).unwrap();
+    let txt = std::fs::read_to_string(&f).unwrap();
+    assert!(!txt.contains("secret") && !txt.contains("\"has_password\":true"), "пароли в файл не попадают");
+    let p = transfer::read(&f).unwrap();
+    assert_eq!(p.ui.get("snow"), Some(&false));
+    let mut s = Settings { accounts: vec![a("9", "Aa_Bb", "")], favorites: vec![1], ..Default::default() };
+    let mut n = 0;
+    let r = transfer::merge(&mut s, p.settings, &mut || { n += 1; format!("n{n}") });
+    assert_eq!(r, transfer::Report { accounts: 1, builds: 1, skipped: vec!["Летняя".into()] });
+    assert_eq!((s.accounts.len(), s.accounts[0].has_password, s.accounts[0].build.as_str()), (2, true, "n1"));
+    assert_eq!((s.accounts[1].has_password, s.accounts[1].build.as_str()), (false, ""));
+    assert_eq!((s.favorites.clone(), s.builds[0].sets.len()), (vec![1, 3], 1));
+    std::fs::write(&f, b"{\"a\":1}").unwrap();
+    assert!(transfer::read(&f).is_err());
+}

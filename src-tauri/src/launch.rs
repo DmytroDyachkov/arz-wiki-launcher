@@ -192,6 +192,48 @@ pub fn toggle_cef(game_dir: &Path, disable: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Загрузчики скриптов. Арту самой Аризоны (cleo, modloader) не трогаем.
+const SCRIPT_ASI: [&str; 2] = ["MoonLoader.asi", "SAMPFUNCS.asi"];
+/// Своё окончание, чтобы не спутать с тем, что игрок отключил сам (.off).
+const SAFE_EXT: &str = ".arzoff";
+static SAFE_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Запуск без скриптов: на время игры прячем загрузчики. Возвращает, сколько спрятали.
+pub fn scripts_hide(game_dir: &Path) -> Result<u32, String> {
+    *SAFE_AT.lock().unwrap() = Some(std::time::Instant::now());
+    let mut n = 0;
+    for f in SCRIPT_ASI {
+        let (on, off) = (game_dir.join(f), game_dir.join(format!("{f}{SAFE_EXT}")));
+        if on.exists() {
+            std::fs::rename(&on, &off).map_err(|e| format!("{f}: {e}"))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Возвращает спрятанные загрузчики на место.
+pub fn scripts_restore(game_dir: &Path) -> u32 {
+    let mut n = 0;
+    for f in SCRIPT_ASI {
+        let (on, off) = (game_dir.join(f), game_dir.join(format!("{f}{SAFE_EXT}")));
+        if off.exists() && !on.exists() && std::fs::rename(&off, &on).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Игра закрыта — возвращаем загрузчики во всех сборках. Минуту после запуска ждём: процесс мог ещё не появиться.
+pub fn scripts_restore_idle(dirs: &[String]) {
+    if SAFE_AT.lock().unwrap().map(|t| t.elapsed().as_secs() < 60).unwrap_or(false) {
+        return;
+    }
+    for d in dirs.iter().filter(|d| !d.trim().is_empty()) {
+        scripts_restore(Path::new(d.trim()));
+    }
+}
+
 /// «Автоочистка»: удаляет только логи и дампы падений в корне игры и в moonloader.
 pub fn auto_clean(game_dir: &Path) -> u32 {
     let mut n = 0;
@@ -229,7 +271,7 @@ pub fn game_exe(s: &Settings) -> Result<PathBuf, String> {
     Ok(exe)
 }
 
-pub fn launch(s: &Settings, host: &str, port: u16, nick: &str) -> Result<LaunchResult, String> {
+pub fn launch(s: &Settings, host: &str, port: u16, nick: &str, safe: bool) -> Result<LaunchResult, String> {
     let exe = game_exe(s)?;
     let dir = exe.parent().unwrap().to_path_buf();
     let mut notes = vec![];
@@ -247,6 +289,12 @@ pub fn launch(s: &Settings, host: &str, port: u16, nick: &str) -> Result<LaunchR
     }
     if let Err(e) = toggle_cef(&dir, s.opt("disable_cef")) {
         notes.push(format!("libcef.asi: {e}"));
+    }
+    if safe {
+        let n = scripts_hide(&dir)?;
+        notes.push(if n > 0 { "без MoonLoader и SAMPFUNCS, после игры вернём".into() } else { "MoonLoader и SAMPFUNCS в сборке нет".to_string() });
+    } else {
+        scripts_restore(&dir);
     }
     if s.opt("auto_clean") {
         notes.push(format!("автоочистка: удалено файлов {}", auto_clean(&dir)));

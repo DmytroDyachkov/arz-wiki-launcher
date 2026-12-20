@@ -92,7 +92,7 @@ pub fn cleanup() {
 }
 
 /// Скачать, проверить подпись, заменить exe и запустить новую версию. Вызывающий после этого закрывает приложение.
-pub async fn install(client: &reqwest::Client, u: &UpdateInfo) -> Result<(), String> {
+pub async fn install(client: &reqwest::Client, u: &UpdateInfo, hidden: bool) -> Result<(), String> {
     let data = client
         .get(&u.url)
         .timeout(Duration::from_secs(300))
@@ -117,7 +117,7 @@ pub async fn install(client: &reqwest::Client, u: &UpdateInfo) -> Result<(), Str
         return Err(e.to_string());
     }
     // Новая версия не запустилась — возвращаем старую, чтобы у игрока остался рабочий лаунчер.
-    if let Err(e) = std::process::Command::new(&exe).spawn() {
+    if let Err(e) = std::process::Command::new(&exe).arg("--after-update").args(if hidden { &["--tray"][..] } else { &[] }).spawn() {
         let _ = std::fs::rename(&exe, exe.with_extension("bad.exe"));
         let _ = std::fs::rename(&old, &exe);
         return Err(format!("новая версия не запустилась, оставили старую: {e}"));

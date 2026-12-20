@@ -5,7 +5,10 @@ mod news;
 mod scripts;
 mod self_update;
 mod servers;
+mod sessions;
 mod settings;
+mod single;
+mod transfer;
 mod updater;
 #[cfg(test)]
 mod tests;
@@ -19,9 +22,11 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow};
 
 struct Net(reqwest::Client);
 /// Кеш манифеста: (адрес CDN + вариант текстур, список файлов).
-struct ManifestCache(Mutex<Option<(String, Vec<updater::Entry>)>>);
+struct ManifestCache(Mutex<Option<(String, String, Vec<updater::Entry>)>>);
 /// Флаг отмены копирования сборки и признак, что копирование идёт.
 struct CopyState { cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, busy: std::sync::Arc<std::sync::atomic::AtomicBool> }
+/// Установка игры с нуля: флаг остановки и признак, что она идёт.
+struct InstallState { cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, busy: std::sync::atomic::AtomicBool }
 /// Ссылки из загруженных баннеров: открыть можно только их.
 struct AdUrls(Mutex<Vec<String>>);
 
@@ -66,6 +71,7 @@ fn save_settings(st: State<SettingsState>, settings: Settings) -> Result<(), Str
     let old = cur(&st);
     s.accounts = old.accounts;
     s.builds = old.builds;
+    s.installing = old.installing;
     // папку поменяли в настройках — это папка активной сборки
     if !same_dir(&old.game_dir, &s.game_dir) && !s.builds.iter().any(|b| same_dir(&b.dir, &s.game_dir)) {
         if let Some(b) = s.builds.iter_mut().find(|b| same_dir(&b.dir, &old.game_dir)) {
@@ -123,9 +129,14 @@ fn preview_command(st: State<SettingsState>, host: String, port: u16, nick: Stri
 }
 
 #[tauri::command]
-fn launch_game(app: AppHandle, st: State<SettingsState>, host: String, port: u16, nick: String) -> Result<launch::LaunchResult, String> {
+fn launch_game(app: AppHandle, st: State<SettingsState>, log: State<sessions::Sessions>, host: String, port: u16, nick: String, server: Option<String>, safe: Option<bool>) -> Result<launch::LaunchResult, String> {
     let s = cur(&st);
-    let mut r = launch::launch(&s, &host, port, &nick)?;
+    let mut r = launch::launch(&s, &host, port, &nick, safe.unwrap_or(false))?;
+    let now = sessions::now_ms();
+    log.add(sessions::Session {
+        pid: r.pid, start: now, end: now, nick: nick.clone(), server: server.unwrap_or_default(),
+        build: s.builds.iter().find(|b| same_dir(&b.dir, &s.game_dir)).map(|b| b.name.clone()).unwrap_or_default(), dir: s.game_dir.clone(),
+    });
     r.command = mask(&launch::build_args(&s, &host, port, &nick));
     if s.opt("tray") {
         if let Some(w) = app.get_webview_window("main") {
@@ -200,6 +211,7 @@ fn build_save(st: State<SettingsState>, mut build: Build) -> Result<Settings, St
         if same_dir(&b.dir, &s.game_dir) {
             s.game_dir = build.dir.clone();
         }
+        build.sets = std::mem::take(&mut b.sets); // наборы меняются своими командами
         *b = build;
     }
     st.save(&s)?;
@@ -270,7 +282,7 @@ async fn build_copy(app: AppHandle, st: State<'_, SettingsState>, cs: State<'_, 
     cs.busy.store(false, Ordering::SeqCst);
     r.map_err(|e| e.to_string())??;
     let mut s = cur(&st);
-    s.builds.push(Build { id: new_id(), name: name.trim().into(), dir: dst.to_string_lossy().to_string(), note, parent: from.name });
+    s.builds.push(Build { id: new_id(), name: name.trim().into(), dir: dst.to_string_lossy().to_string(), note, parent: from.name, sets: from.sets });
     st.save(&s)?;
     *st.data.lock().unwrap() = s.clone();
     Ok(s)
@@ -297,6 +309,51 @@ fn build_copy_cancel(cs: State<CopyState>) {
 #[tauri::command]
 fn script_toggle(st: State<SettingsState>, dir: String, file: String, on: bool) -> Result<(), String> {
     extras::script_toggle(&work_dir(&cur(&st), &Some(dir))?, &file, on)
+}
+
+fn build_of<'a>(s: &'a mut Settings, id: &str) -> Result<&'a mut Build, String> {
+    s.builds.iter_mut().find(|b| b.id == id).ok_or_else(|| "Сборка не найдена".into())
+}
+
+/// Запоминает, какие скрипты сейчас включены, под названием набора.
+#[tauri::command]
+fn set_save(st: State<SettingsState>, id: String, name: String) -> Result<Settings, String> {
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err("Дайте набору название, например «Для капта»".into());
+    }
+    let mut s = cur(&st);
+    let b = build_of(&mut s, &id)?;
+    let files = scripts::scan_local(Path::new(b.dir.trim()))?.into_iter().filter(|x| !x.off).map(|x| x.file).collect();
+    let set = settings::ScriptSet { name, files };
+    match b.sets.iter_mut().find(|x| x.name == set.name) {
+        Some(x) => *x = set,
+        None => b.sets.push(set),
+    }
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s.clone();
+    Ok(s)
+}
+
+#[tauri::command]
+fn set_delete(st: State<SettingsState>, id: String, name: String) -> Result<Settings, String> {
+    let mut s = cur(&st);
+    build_of(&mut s, &id)?.sets.retain(|x| x.name != name);
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s.clone();
+    Ok(s)
+}
+
+/// Включает набор. name = None — включить все скрипты.
+#[tauri::command]
+fn set_apply(st: State<SettingsState>, id: String, name: Option<String>) -> Result<(usize, usize), String> {
+    let mut s = cur(&st);
+    let b = build_of(&mut s, &id)?;
+    let files = match &name {
+        Some(n) => Some(b.sets.iter().find(|x| &x.name == n).ok_or("Набор не найден")?.files.clone()),
+        None => None,
+    };
+    extras::apply_set(Path::new(b.dir.trim()), files.as_deref())
 }
 
 #[tauri::command]
@@ -330,18 +387,20 @@ async fn diagnose(st: State<'_, SettingsState>) -> Result<Vec<extras::Check>, St
 }
 
 // ---------- скриншоты ----------
-fn shots_dirs(app: &AppHandle, st: &State<SettingsState>) -> Vec<std::path::PathBuf> {
+fn shots_dirs(app: &AppHandle, st: &State<SettingsState>) -> Vec<(std::path::PathBuf, &'static str, String)> {
     let b: Vec<String> = cur(st).builds.into_iter().map(|b| b.dir).collect();
     extras::shot_dirs(app.path().document_dir().ok(), &b)
 }
 
 #[tauri::command]
-fn get_shots(app: AppHandle, st: State<SettingsState>) -> Vec<extras::Shot> {
+fn get_shots(app: AppHandle, st: State<SettingsState>, log: State<sessions::Sessions>) -> Vec<extras::Shot> {
     let dirs = shots_dirs(&app, &st);
     for d in &dirs {
-        let _ = app.asset_protocol_scope().allow_directory(d, false);
+        let _ = app.asset_protocol_scope().allow_directory(&d.0, false);
     }
-    extras::list_shots(&dirs)
+    let mut v = extras::list_shots(&dirs);
+    sessions::tag(&mut v, &log.list.lock().unwrap());
+    v
 }
 
 /// Открывает проводник на снимке (только из папок скриншотов).
@@ -349,7 +408,7 @@ fn get_shots(app: AppHandle, st: State<SettingsState>) -> Vec<extras::Shot> {
 fn show_shot(app: AppHandle, st: State<SettingsState>, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let p = Path::new(&path);
-    if !shots_dirs(&app, &st).iter().any(|d| p.parent() == Some(d.as_path())) {
+    if !shots_dirs(&app, &st).iter().any(|d| p.parent() == Some(d.0.as_path())) {
         return Err("Файл не из папки скриншотов".into());
     }
     app.opener().reveal_item_in_dir(p).map_err(|e| e.to_string())
@@ -441,6 +500,20 @@ fn local_hour_minute() -> (u16, u16) {
     (t.wHour, t.wMinute)
 }
 
+/// Раз в 15 секунд: отмечаем, что игра идёт, а когда она закрыта — возвращаем загрузчики скриптов.
+fn game_watch(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        let pids = launch::game_pids();
+        if pids.is_empty() {
+            let dirs: Vec<String> = app.state::<SettingsState>().data.lock().unwrap().builds.iter().map(|b| b.dir.clone()).collect();
+            launch::scripts_restore_idle(&dirs);
+        } else {
+            app.state::<sessions::Sessions>().tick(&pids, sessions::now_ms());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(15));
+    });
+}
+
 /// PayDay приходит в начале каждого часа. В :55 напоминаем, если это включено и игра не запущена.
 fn payday_watch(app: AppHandle) {
     std::thread::spawn(move || {
@@ -475,13 +548,20 @@ async fn get_manifest(net: &Net, cache: &ManifestCache, s: &Settings) -> Result<
     let base = updater::cdn_base(s.cdn, s.opt("test_branch"));
     let variant = if s.opt("new_textures") { "future" } else { "default" };
     let key = format!("{base}|{variant}");
-    if let Some((k, v)) = cache.0.lock().unwrap().as_ref() {
+    if let Some((k, b, v)) = cache.0.lock().unwrap().as_ref() {
         if *k == key {
-            return Ok((base, v.clone()));
+            return Ok((b.clone(), v.clone()));
         }
     }
-    let list = updater::manifest(&net.0, &base, variant).await?;
-    *cache.0.lock().unwrap() = Some((key, list.clone()));
+    let (base, list) = match updater::manifest(&net.0, &base, variant).await {
+        Ok(l) => (base, l),
+        Err(e) => {
+            // основной CDN не ответил — пробуем второй
+            let alt = updater::cdn_base(1 - s.cdn.min(1), s.opt("test_branch"));
+            (alt.clone(), updater::manifest(&net.0, &alt, variant).await.map_err(|_| e)?)
+        }
+    };
+    *cache.0.lock().unwrap() = Some((key, base.clone(), list.clone()));
     Ok((base, list))
 }
 
@@ -509,6 +589,148 @@ async fn download_files(app: AppHandle, st: State<'_, SettingsState>, net: State
     updater::download(&emit, &net.0, &base, &dir, &list, &paths).await
 }
 
+// ---------- установка игры с нуля ----------
+#[derive(serde::Serialize)]
+struct InstallInfo {
+    dir: String,
+    bytes: u64,
+    files: usize,
+    free: Option<u64>,
+    /// Установка в эту папку уже начиналась.
+    started: bool,
+}
+
+/// Ближайшая существующая папка: у новой папки место на диске иначе не узнать.
+fn existing(p: &Path) -> &Path {
+    p.ancestors().find(|x| x.is_dir()).unwrap_or(p)
+}
+
+/// Предлагаем диск, где больше свободного места.
+#[tauri::command]
+fn install_default_dir() -> String {
+    let d = ('C'..='Z').map(|c| format!("{c}:\\")).filter(|d| Path::new(d).is_dir())
+        .max_by_key(|d| extras::free_space(Path::new(d)).unwrap_or(0)).unwrap_or_else(|| "C:\\".into());
+    format!("{d}Games\\Arizona RP")
+}
+
+#[tauri::command]
+async fn install_info(st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, dir: String) -> Result<InstallInfo, String> {
+    let p = updater::install_dir(&dir)?;
+    let (_, list) = get_manifest(&net, &cache, &cur(&st)).await.map_err(|_| "Не получилось взять список файлов с CDN Аризоны. Проверьте интернет или VPN.")?;
+    Ok(InstallInfo { bytes: list.iter().map(|e| e.size).sum(), files: list.len(), free: extras::free_space(existing(&p)), started: p.join(updater::MARK).exists(), dir: p.to_string_lossy().to_string() })
+}
+
+fn installing_set(st: &State<SettingsState>, dir: &str) -> Result<(), String> {
+    let mut s = cur(st);
+    s.installing = dir.into();
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s;
+    Ok(())
+}
+
+#[tauri::command]
+async fn install_start(app: AppHandle, st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, ins: State<'_, InstallState>, dir: String, name: String) -> Result<Settings, String> {
+    use std::sync::atomic::Ordering;
+    let p = updater::install_dir(&dir)?;
+    if ins.busy.swap(true, Ordering::SeqCst) {
+        return Err("Установка уже идёт".into());
+    }
+    ins.cancel.store(false, Ordering::SeqCst);
+    let run = async {
+        *cache.0.lock().unwrap() = None; // список берём свежий: за время установки могло выйти обновление
+        let (base, list) = get_manifest(&net, &cache, &cur(&st)).await.map_err(|_| "Не получилось взять список файлов с CDN Аризоны. Проверьте интернет или VPN.".to_string())?;
+        installing_set(&st, &p.to_string_lossy())?;
+        let emit = |x: updater::Progress| { let _ = app.emit("install-progress", x); };
+        updater::install(&emit, &net.0, &base, &p, &list, &ins.cancel).await
+    };
+    let r = run.await;
+    ins.busy.store(false, Ordering::SeqCst);
+    r?;
+    let mut s = cur(&st);
+    s.installing.clear();
+    let d = p.to_string_lossy().to_string();
+    if !s.builds.iter().any(|b| same_dir(&b.dir, &d)) {
+        let name = if name.trim().is_empty() { "Основная".to_string() } else { name.trim().to_string() };
+        s.builds.push(Build { id: new_id(), name, dir: d.clone(), ..Default::default() });
+    }
+    s.game_dir = d;
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s.clone();
+    Ok(s)
+}
+
+#[tauri::command]
+fn install_stop(ins: State<InstallState>) {
+    ins.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Забыть незаконченную установку. Скачанные файлы остаются на диске.
+#[tauri::command]
+fn install_forget(st: State<SettingsState>) -> Result<(), String> {
+    installing_set(&st, "")
+}
+
+/// Запускает установщик Microsoft из папки drivers активной сборки. Права администратора спросит сама Windows.
+#[tauri::command]
+fn run_driver(app: AppHandle, st: State<SettingsState>, kind: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let f = extras::DRIVERS.iter().find(|d| d.0 == kind).ok_or("Неизвестный установщик")?.1;
+    let p = Path::new(cur(&st).game_dir.trim()).join(f);
+    if !p.exists() {
+        return Err("Установщика нет в папке игры".into());
+    }
+    app.opener().open_path(p.to_string_lossy().to_string(), None::<&str>).map_err(|e| e.to_string())
+}
+
+// ---------- перенос настроек ----------
+#[tauri::command]
+fn settings_export(st: State<SettingsState>, path: String, ui: std::collections::BTreeMap<String, bool>) -> Result<(), String> {
+    if !path.to_lowercase().ends_with(".json") {
+        return Err("Файл настроек должен заканчиваться на .json".into());
+    }
+    let v = serde_json::to_vec_pretty(&transfer::export(&cur(&st), ui)).map_err(|e| e.to_string())?;
+    std::fs::write(path, v).map_err(|e| format!("Файл не записался: {e}"))
+}
+
+#[derive(serde::Serialize)]
+struct Imported {
+    settings: Settings,
+    ui: std::collections::BTreeMap<String, bool>,
+    report: transfer::Report,
+}
+
+#[tauri::command]
+fn settings_import(st: State<SettingsState>, path: String) -> Result<Imported, String> {
+    let p = transfer::read(Path::new(&path))?;
+    let mut s = cur(&st);
+    let (base, mut n) = (new_id(), 0);
+    let report = transfer::merge(&mut s, p.settings, &mut || { n += 1; format!("{base}{n:x}") });
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s.clone();
+    Ok(Imported { settings: s, ui: p.ui, report })
+}
+
+// ---------- запуск вместе с Windows ----------
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+#[tauri::command]
+fn autostart_get() -> bool {
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|k| k.get_value::<String, _>(APP_ID)).is_ok()
+}
+
+#[tauri::command]
+fn autostart_set(on: bool) -> Result<(), String> {
+    let (k, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(RUN_KEY).map_err(|e| e.to_string())?;
+    if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        k.set_value(APP_ID, &format!("\"{}\" --tray", exe.display())).map_err(|e| e.to_string())
+    } else if k.get_value::<String, _>(APP_ID).is_ok() {
+        k.delete_value(APP_ID).map_err(|e| e.to_string())
+    } else {
+        Ok(())
+    }
+}
+
 #[tauri::command]
 async fn get_feed(net: State<'_, Net>) -> Result<news::Feed, String> {
     Ok(news::fetch(&net.0).await)
@@ -528,7 +750,8 @@ async fn check_update(net: State<'_, Net>) -> Result<self_update::CheckResult, S
 async fn install_update(app: AppHandle, net: State<'_, Net>) -> Result<(), String> {
     let r = self_update::check(&net.0).await;
     let u = r.available.ok_or("Обновлений нет")?;
-    self_update::install(&net.0, &u).await?;
+    let hidden = app.get_webview_window("main").map(|w| !w.is_visible().unwrap_or(true)).unwrap_or(false);
+    self_update::install(&net.0, &u, hidden).await?;
     app.exit(0);
     Ok(())
 }
@@ -544,7 +767,7 @@ fn game_kill() -> u32 {
 }
 
 /// Ключи запуска лаунчера: --mini / --full (режим окна), --tab <play|news|accounts|files|settings>,
-/// --update (тихо проверить и поставить обновление, окно не показывать).
+/// --tray (запуск свёрнутым в трей), --after-update (старая версия ещё закрывается), --update (тихо проверить и поставить обновление, окно не показывать).
 fn arg_value(name: &str) -> Option<String> {
     let a: Vec<String> = std::env::args().collect();
     a.iter().position(|x| x == name).and_then(|i| a.get(i + 1).cloned())
@@ -608,11 +831,24 @@ fn show_main(app: &AppHandle) {
 }
 
 pub fn run() {
+    // Проверочный запуск со своей папкой настроек и тихое обновление работают рядом с обычным лаунчером.
+    let alone = std::env::var_os("ARZ_LAUNCHER_CONFIG").is_none() && !has_arg("--update");
+    if alone && !single::acquire(std::time::Duration::from_secs(if has_arg("--after-update") { 15 } else { 0 })) {
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                if w.state::<SettingsState>().data.lock().unwrap().opt("tray_close") {
+                    api.prevent_close();
+                    let _ = w.hide();
+                }
+            }
+        })
+        .setup(move |app| {
             // ARZ_LAUNCHER_CONFIG — отдельная папка настроек для проверки, чтобы не трогать настройки игрока.
             let dir = match std::env::var_os("ARZ_LAUNCHER_CONFIG") { Some(d) => std::path::PathBuf::from(d), None => app.path().app_config_dir()? };
             self_update::cleanup();
@@ -623,10 +859,12 @@ pub fn run() {
             }
             let mode = st.data.lock().unwrap().ui_mode.clone();
             app.manage(st);
+            app.manage(sessions::Sessions::load(dir.join("sessions.json")));
+            app.manage(InstallState { cancel: Default::default(), busy: Default::default() });
             let silent_update = has_arg("--update");
             if let Some(w) = app.get_webview_window("main") {
                 apply_mode(&w, &mode);
-                if !silent_update {
+                if !silent_update && !has_arg("--tray") {
                     let _ = w.show();
                 }
             }
@@ -641,6 +879,11 @@ pub fn run() {
             register_toast_app(&dir);
             if !silent_update {
                 payday_watch(app.handle().clone());
+                game_watch(app.handle().clone());
+                if alone {
+                    let h = app.handle().clone();
+                    single::listen(move || show_main(&h));
+                }
             }
             if silent_update {
                 let handle = app.handle().clone();
@@ -648,7 +891,7 @@ pub fn run() {
                     let client = handle.state::<Net>().0.clone();
                     let r = self_update::check(&client).await;
                     if let Some(u) = r.available {
-                        if let Err(e) = self_update::install(&client, &u).await {
+                        if let Err(e) = self_update::install(&client, &u, false).await {
                             eprintln!("обновление не установлено: {e}");
                         }
                     }
@@ -706,6 +949,19 @@ pub fn run() {
             build_copy_cancel,
             build_open_dir,
             script_toggle,
+            set_save,
+            set_delete,
+            set_apply,
+            install_default_dir,
+            install_info,
+            install_start,
+            install_stop,
+            install_forget,
+            run_driver,
+            settings_export,
+            settings_import,
+            autostart_get,
+            autostart_set,
             script_downloads,
             script_package,
             script_install,

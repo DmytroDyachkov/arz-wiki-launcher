@@ -161,6 +161,14 @@
 
         <section class="page" id="page-gallery">
           <div class="page-head"><h2>Скриншоты из игры</h2><button class="link-btn" id="shots-reload">Обновить список</button></div>
+          <div class="gal-bar" id="gal-bar">
+            <label class="field"><span>Когда</span><select id="gal-date" class="input"></select></label>
+            <label class="field"><span>Вид</span><select id="gal-kind" class="input"></select></label>
+            <label class="field"><span>Сервер</span><select id="gal-server" class="input"></select></label>
+            <label class="field"><span>Ник</span><select id="gal-nick" class="input"></select></label>
+            <label class="field"><span>Сборка</span><select id="gal-build" class="input"></select></label>
+            <label class="field"><span>Порядок</span><select id="gal-sort" class="input"><option value="new">Сначала новые</option><option value="old">Сначала старые</option></select></label>
+          </div>
           <div class="status" id="shots-status">Снимки, сделанные в игре клавишей F8.</div>
           <div class="shots" id="shots"></div>
           <div class="row gap"><button class="btn" id="shots-more" hidden>Показать ещё</button></div>
@@ -181,6 +189,7 @@
               <label class="field"><span>Сервер</span><select id="acc-server" class="input"></select></label>
               <label class="field"><span>Пароль <span class="help" data-help="Необязательно. Пароль хранится только в Диспетчере учётных данных Windows (его шифрует сама Windows). В файлы лаунчера и в интернет он не попадает. Кнопка «Пароль» в списке копирует его в буфер, чтобы вставить в игре.">?</span></span>
                 <input id="acc-pass" class="input" type="password" placeholder="необязательно" autocomplete="off"></label>
+              <label class="field"><span>Сборка <span class="help" data-help="Когда вы выберете этот аккаунт, лаунчер сам переключит сборку игры. Например, основа играет на зимней, а твинк — на лёгкой.">?</span></span><select id="acc-build" class="input"><option value="">Не менять</option></select></label>
               <label class="field"><span>Заметка</span><input id="acc-note" class="input" placeholder="например: твинк, семья, бизнес"></label>
               <div class="row gap">
                 <button class="btn btn-accent" id="acc-save">Сохранить</button>
@@ -217,6 +226,22 @@
               <div class="progress" id="copy-prog" hidden><div class="progress-bar" id="copy-bar"></div></div>
               <div class="status" id="build-status"></div>
             </div>
+          </div>
+          <div class="card" id="ins-card">
+            <div class="card-head"><span>Установить игру с нуля</span>
+              <span class="help" data-help="Лаунчер скачает всю игру с официального CDN Аризоны и сверит хеш каждого файла. Если связь пропадёт или вы закроете лаунчер, загрузка продолжится с того же места. Готовая игра появится в списке сборок.">?</span></div>
+            <div class="row gap">
+              <label class="field grow"><span>Куда установить</span><input id="ins-dir" class="input" spellcheck="false"></label>
+              <button class="btn align-end" id="ins-pick">Выбрать…</button>
+              <label class="field"><span>Название сборки</span><input id="ins-name" class="input" maxlength="40" value="Основная"></label>
+            </div>
+            <div class="row gap">
+              <button class="btn btn-accent" id="ins-start">Установить</button>
+              <button class="btn" id="ins-stop" hidden>Остановить</button>
+              <button class="btn" id="ins-forget" hidden>Не продолжать</button>
+            </div>
+            <div class="progress" id="ins-prog" hidden><div class="progress-bar" id="ins-bar"></div></div>
+            <div class="status" id="ins-status">Если игры на компьютере ещё нет, лаунчер скачает её сам.</div>
           </div>
           <div class="card">
             <div class="card-head"><span>Обновление всех сборок</span>
@@ -280,6 +305,7 @@
         <div class="play-state">
           <div class="status" id="play-status">Готово к запуску игры</div>
           <div class="dock-line"><i id="dock-line"></i></div>
+          <button class="ulink" id="play-safe" title="Игра запустится без MoonLoader и SAMPFUNCS. Если так она работает, виноват один из скриптов. После игры всё вернётся само">Запустить без скриптов</button>
         </div>
         <button class="running" id="running" hidden title="Принудительно закрыть игру (все окна gta_sa.exe)"><i class="dot"></i><span id="running-text">Игра запущена</span><b>закрыть</b></button>
 
@@ -292,7 +318,6 @@
         </div>
         <div class="pgrid">
           <div class="pcard stat" title="PayDay на Arizona RP приходит в начале каждого часа"><div class="plbl">До PayDay</div><b id="payday">—</b><span class="pd-x" id="payday-x" hidden></span></div>
-          <div class="pcard stat" title="Сколько сегодня была запущена игра на этом ПК. За неделю — в подсказке"><div class="plbl">Сегодня в игре</div><b id="playtime">0 мин</b></div>
         </div>
       </aside>
     </div>
@@ -308,6 +333,21 @@
   </div>
   <div class="linkbar" id="linkbar"></div>
   <div class="modal-veil" id="modal" hidden><div class="modal-box"><div class="drawer-head"><span id="modal-title"></span><button class="round-btn" id="modal-x" title="Закрыть">✕</button></div><div class="modal-body" id="modal-body"></div></div></div>
+
+  <!-- Первый запуск -->
+  <div class="modal-veil setup" id="setup" hidden><div class="modal-box">
+    <div class="drawer-head"><span>Настроим лаунчер</span></div>
+    <div class="modal-body">
+      <label class="field"><span>Папка с игрой</span><input id="su-dir" class="input" placeholder="папка, где лежит gta_sa.exe" spellcheck="false"></label>
+      <div class="row gap su-dir-btns"><button class="btn" id="su-pick">Выбрать папку…</button><button class="btn btn-blue" id="su-install">Игры нет, установить</button></div>
+      <div class="two-col su-two">
+        <label class="field"><span>Ник</span><input id="su-nick" class="input" placeholder="Nick_Name" maxlength="24" spellcheck="false"></label>
+        <label class="field"><span>Сервер</span><select id="su-server" class="input"></select></label>
+      </div>
+      <label class="opt"><span class="switch"><input type="checkbox" id="su-simple"><span></span></span><span class="opt-label">Простой вид<div class="opt-key">без снега, картинок и анимации</div></span></label>
+      <div class="status" id="su-status"></div>
+      <div class="row gap"><button class="btn btn-accent" id="su-ok">Готово</button><button class="btn" id="su-skip">Пропустить</button></div>
+    </div></div></div>
 
   <!-- Настройки: выезжают справа -->
   <div class="drawer-veil" id="drawer-veil" data-drawer="close" hidden></div>
@@ -337,6 +377,9 @@
       <div id="opts"></div>
       <div class="card">
         <div class="card-head"><span>Лаунчер</span></div>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-simple"><span></span></span>
+          <span class="opt-label">Простой вид<div class="opt-key">без снега, картинок и анимации</div></span>
+          <span class="help" data-help="Тёмный фон без арта, снега, картинок статей и движения. Удобно на слабом ПК или если картинки отвлекают.">?</span></label>
         <label class="opt"><span class="switch"><input type="checkbox" id="ui-photo"><span></span></span>
           <span class="opt-label">Фон — арт текущего обновления<div class="opt-key">картинка с официального сайта</div></span>
           <span class="help" data-help="На фоне показывается арт свежей официальной новости Arizona RP — сразу видно, какое сейчас обновление. Если выключить, останется наш ночной пейзаж.">?</span></label>
@@ -352,6 +395,17 @@
         <label class="opt"><span class="switch"><input type="checkbox" id="ui-promo"><span></span></span>
           <span class="opt-label">Сообщать о x2 и x4 PayDay<div class="opt-key">уведомление Windows, выбранный сервер</div></span>
           <span class="help" data-help="Когда на выбранном сервере начинается x2 или x4 PayDay, Windows покажет уведомление. Один раз в день для каждой акции. Работает, пока лаунчер открыт или свёрнут в трей.">?</span></label>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-tray"><span></span></span>
+          <span class="opt-label">Крестик сворачивает в трей<div class="opt-key">лаунчер остаётся у часов</div></span>
+          <span class="help" data-help="Лаунчер не закроется, а спрячется к значкам у часов, и напоминания о PayDay будут приходить. Открыть: щёлкните по значку. Закрыть совсем: правая кнопка по значку, «Выход».">?</span></label>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-autostart"><span></span></span>
+          <span class="opt-label">Запускать вместе с Windows<div class="opt-key">сразу свёрнут в трей</div></span>
+          <span class="help" data-help="После включения компьютера лаунчер тихо запустится в трее. Окно не откроется.">?</span></label>
+        <div class="row gap about">
+          <button class="btn" id="set-export">Сохранить настройки в файл</button>
+          <button class="btn" id="set-import">Загрузить из файла</button>
+          <span class="help" data-help="Перенос на другой компьютер: аккаунты, сборки, наборы скриптов, избранные серверы и настройки. Пароли в файл не попадают, их нужно ввести заново.">?</span>
+        </div>
         <div class="row gap about">
           <button class="btn" id="upd-check">Проверить обновления</button>
           <button class="btn" id="whatsnew-open">Что нового</button>

@@ -13,6 +13,16 @@ pub struct Account {
     pub note: String,
     /// Пароль лежит не здесь, а в Windows Credential Manager. Тут только отметка, что он сохранён.
     pub has_password: bool,
+    /// id сборки, которая включается вместе с аккаунтом. Пусто — сборку не меняем.
+    pub build: String,
+}
+
+/// Набор скриптов: какие файлы moonloader включены, остальные выключаются.
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default)]
+pub struct ScriptSet {
+    pub name: String,
+    pub files: Vec<String>,
 }
 
 /// Сборка — отдельная папка с игрой (например, зимняя и летняя). Активная та, чья папка записана в game_dir.
@@ -25,6 +35,7 @@ pub struct Build {
     pub note: String,
     /// Название сборки, от которой сделан форк.
     pub parent: String,
+    pub sets: Vec<ScriptSet>,
 }
 
 pub fn same_dir(a: &str, b: &str) -> bool {
@@ -55,6 +66,8 @@ pub struct Settings {
     pub builds: Vec<Build>,
     /// Напоминание Windows за 5 минут до PayDay. По умолчанию выключено.
     pub payday_notify: bool,
+    /// Папка незаконченной установки игры: после перезапуска предложим продолжить.
+    pub installing: String,
 }
 
 impl Default for Settings {
@@ -78,6 +91,7 @@ impl Default for Settings {
             ui_mode: "full".into(),
             builds: vec![],
             payday_notify: false,
+            installing: String::new(),
         }
     }
 }

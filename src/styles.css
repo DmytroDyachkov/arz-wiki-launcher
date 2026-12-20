@@ -655,7 +655,7 @@ body.mode-mini .linkbar { display: none; }
 .scr-list li { cursor: default; }
 .scr-name[data-url] { cursor: pointer; }
 .scr-name[data-url]:hover { color: var(--blue-2); }
-.scr-list li.off .scr-name, .scr-list li.off .scr-ver { opacity: .45; }
+.scr-list li.is-off .scr-name, .scr-list li.is-off .scr-ver { opacity: .45; }
 .scr-upd { border: 0; cursor: pointer; font: inherit; font-size: 11px; font-weight: 800; }
 .scr-upd:hover { filter: brightness(1.12); }
 .scr-list .switch { flex: none; }
@@ -665,3 +665,43 @@ body.mode-mini .linkbar { display: none; }
 .ask .modal-box { width: min(440px, calc(100% - 40px)); padding: 20px 22px; }
 .ask p { margin: 0 0 16px; font-size: 14px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
 #shots-status { margin-bottom: 12px; }
+
+/* ---------- 0.6.0 ---------- */
+.pgrid { grid-template-columns: 1fr; }
+.pgrid .stat { flex-direction: row; align-items: center; gap: 10px; }
+.pgrid .stat b { margin-left: auto; }
+.pgrid .pd-x { position: static; }
+#play-safe { margin-top: 8px; font-size: 12.5px; }
+#play-safe:disabled { opacity: .5; }
+.gal-bar { display: flex; flex-wrap: wrap; gap: 10px; }
+.gal-bar .field { flex: 1 1 150px; max-width: 230px; margin: 0; }
+.gal-bar .psel { width: 100%; }
+.shot em { display: block; font-style: normal; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 4px; }
+.sets .chip { padding: 5px 10px; font-size: 12.5px; }
+.sets span.chip { display: inline-flex; gap: 8px; }
+.sets span.chip button { background: none; border: 0; padding: 0; color: inherit; font-weight: 600; }
+.sets span.chip [data-set-del] { opacity: .6; }
+.sets span.chip [data-set-del]:hover { opacity: 1; }
+.sets .set-name { width: 160px; padding: 5px 10px; font-size: 12.5px; }
+.sets .btn { padding: 5px 12px; font-size: 12.5px; }
+.card.flash { animation: flash 1.4s var(--ease); }
+.drawer .about { align-items: center; margin-bottom: 10px; }
+.setup .su-dir-btns { margin-bottom: 14px; }
+.setup .su-two { margin-bottom: 4px; }
+.setup .opt { margin-bottom: 4px; }
+.setup .psel { width: 100%; }
+/* Простой вид: ровный фон, без картинок и движения */
+body.simple .scene, body.simple .bg img, body.simple .home-wiki { display: none; }
+body.simple .bg { background: var(--bg); }
+body.simple .bg::after { display: none; }
+body.simple *, body.simple *::before, body.simple *::after { animation: none !important; transition: none !important; }
+.modal-veil.setup { z-index: 25; } /* ниже выпадающих списков */
+body.simple #page-home.active { justify-content: flex-start; padding-top: 12px; }
+.setup #su-status { margin: 10px 0 14px; }
+.srv-ic img:not(.in) { opacity: 0; }
+/* Строка состояния и кнопка под «Играть» читаются на любом арте */
+#play-status { color: #e6e9ef; text-shadow: 0 1px 3px rgba(0, 0, 0, .95), 0 0 10px rgba(0, 0, 0, .8); }
+#play-status.err { color: var(--red); }
+#play-safe { align-self: flex-start; padding: 6px 12px; border-radius: 8px; background: rgba(13, 15, 19, .82); color: #e6e9ef; }
+#play-safe:hover { background: var(--card-2); }
