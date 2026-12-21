@@ -34,13 +34,6 @@
         <path d="M905 662 L570 900" stroke="#ff3fa4" stroke-width="3" filter="url(#glow)"/>
         <path d="M935 662 L1270 900" stroke="#ff3fa4" stroke-width="3" filter="url(#glow)"/>
         <path d="M920 662 L920 900" stroke="#ffc700" stroke-width="5" stroke-dasharray="18 26" opacity=".85" class="road-dash"/>
-        <!-- неоновая вывеска -->
-        <g class="sign">
-          <rect x="1176" y="410" width="12" height="270" fill="#07060f"/><rect x="1412" y="410" width="12" height="270" fill="#07060f"/>
-          <rect x="1120" y="282" width="360" height="140" rx="16" fill="#0d0a1c" stroke="#ff8a1f" stroke-width="4" filter="url(#glow)"/>
-          <text x="1300" y="370" text-anchor="middle" class="neon-main" filter="url(#glow)">ARZ WIKI</text>
-          <text x="1300" y="406" text-anchor="middle" class="neon-sub" filter="url(#glow)">OPEN 24/7</text>
-        </g>
       </g>
       <g class="layer" data-depth="40">
         <!-- кактусы на переднем плане -->
@@ -386,6 +379,9 @@
         <label class="opt"><span class="switch"><input type="checkbox" id="ui-snow"><span></span></span>
           <span class="opt-label">Снег зимой<div class="opt-key">декабрь–февраль</div></span>
           <span class="help" data-help="Падающий снег поверх окна. Если мешает или лаунчер подтормаживает — выключите.">?</span></label>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-saver"><span></span></span>
+          <span class="opt-label">Экономия трафика<div class="opt-key">лаунчер не выходит в интернет</div></span>
+          <span class="help" data-help="Лаунчер перестаёт загружать что-либо из интернета: новости, статьи, картинки, список серверов, пинг, каталог скриптов и обновления. Автообновление тоже выключается. Серверы берутся из последнего сохранённого списка, игра запускается как обычно. Проверка и скачивание файлов игры в этом режиме недоступны.">?</span></label>
         <label class="opt"><span class="switch"><input type="checkbox" id="ui-autoupd"><span></span></span>
           <span class="opt-label">Обновлять лаунчер самому<div class="opt-key" id="ver-line">версия …</div></span>
           <span class="help" data-help="При запуске лаунчер проверяет новую версию на GitHub, скачивает её, сверяет цифровую подпись и перезапускается. Если игра запущена, обновление подождёт. Если выключить, внизу окна появится полоска с кнопкой «Проверить обновления».">?</span></label>

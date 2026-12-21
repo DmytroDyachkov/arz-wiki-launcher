@@ -3,6 +3,28 @@ const T = window.__TAURI__;
 const invoke = T ? T.core.invoke : async () => { throw new Error('Нет Tauri (открыто в браузере)'); };
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
+// Экономия трафика: лаунчер не выходит в интернет. Картинки из сети запрещаем политикой, чтобы не грузились даже из сохранённых данных.
+const SAVER = localStorage.getItem('arzSaver') === '1';
+if (SAVER) {
+  const m = document.createElement('meta');
+  m.httpEquiv = 'Content-Security-Policy';
+  m.content = "img-src 'self' data: asset: http://asset.localhost";
+  document.head.prepend(m);
+  document.documentElement.classList.add('saver');
+}
+// Действие, которому нужен интернет: в режиме экономии объясняем и предлагаем выключить его
+function needNet(st) {
+  if (!SAVER) return false;
+  if (st) setStatus(st, 'Включена экономия трафика: лаунчер не выходит в интернет.', 'err');
+  toast('saver', 'info', 'Включена экономия трафика', 'Для этого лаунчеру нужен интернет.', { label: 'Выключить экономию', run: () => setSaver(false) }, 8000);
+  return true;
+}
+async function setSaver(on) {
+  try { await invoke('saver_set', { on }); } catch (e) { toast('saver', 'err', 'Не удалось переключить режим', String(e)); $('#ui-saver').checked = SAVER; return; }
+  localStorage.setItem('arzSaver', on ? '1' : '0');
+  sessionStorage.setItem('arzSaverToast', on ? '1' : '0');
+  location.reload();
+}
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 // Все настройки из концепта. flag — что получает игра; unv — ключ найден в чужом коде, официально не подтверждён.
@@ -35,8 +57,11 @@ const OPTIONS = [
 ];
 
 // Запоминаем последние удачные ответы: если интернет пропал, показываем их, а не пустой экран
+// в экономии трафика убираем из сохранённых данных ссылки на картинки, чтобы окно даже не пыталось их грузить
+const noNetImg = (v) => (Array.isArray(v) ? v.map(noNetImg) : v && typeof v === 'object'
+  ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, (k === 'image' || k === 'icon') && typeof x === 'string' && /^https?:/i.test(x) ? '' : noNetImg(x)])) : v);
 const cache = {
-  get: (k) => { try { return JSON.parse(localStorage.getItem('arzCache.' + k)); } catch (e) { return null; } },
+  get: (k) => { try { const c = JSON.parse(localStorage.getItem('arzCache.' + k)); return SAVER && c ? { at: c.at, v: noNetImg(c.v) } : c; } catch (e) { return null; } },
   set: (k, v) => { try { localStorage.setItem('arzCache.' + k, JSON.stringify({ at: Date.now(), v })); } catch (e) {} },
 };
 const clock = (ms) => new Date(ms).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
@@ -129,6 +154,9 @@ async function loadSettings() {
   $('#ui-tray').checked = !!s.opts.tray_close;
   applySimple();
   $('#ui-payday').checked = !!s.payday_notify;
+  $('#ui-saver').checked = !!s.opts.saver;
+  // настройки перенесли с другого ПК или поменяли снаружи — приводим окно в соответствие
+  if (!!s.opts.saver !== SAVER) { localStorage.setItem('arzSaver', s.opts.saver ? '1' : '0'); location.reload(); }
   $('#ui-promo').checked = ui.get('promoNotify', false);
   drawFoot();
   renderBuilds();
@@ -199,6 +227,14 @@ $('#game-dir-detect').addEventListener('click', async () => {
 
 // ---------- серверы ----------
 async function loadServers(withPing = false) {
+  if (SAVER) {
+    const c = cache.get('servers');
+    if (c && !state.servers.length) showServers(c.v);
+    $('#srv-total').textContent = c ? `Экономия трафика · список на ${new Date(c.at).toLocaleDateString('ru')}` : 'Экономия трафика';
+    if (!c) $('#srv-list').innerHTML = '<li class="no-net"><b>Список серверов ещё не загружался</b><span>Выключите экономию трафика в настройках хотя бы один раз — лаунчер запомнит список.</span></li>';
+    renderSelected();
+    return;
+  }
   if (!state.servers.length) {
     const c = cache.get('servers');
     if (c) showServers(c.v); else $('#srv-total').textContent = 'Загрузка…';
@@ -223,8 +259,8 @@ async function loadServers(withPing = false) {
     state.srvRetry = setTimeout(() => loadServers(false), 15000);
   }
 }
-window.addEventListener('online', () => loadServers(true));
-window.addEventListener('offline', () => { state.offline = true; toast('net', 'err', 'Нет интернета', 'Проверьте подключение. Как только связь вернётся, лаунчер обновится сам.', null, 0); });
+window.addEventListener('online', () => { if (!SAVER) loadServers(true); });
+window.addEventListener('offline', () => { if (SAVER) return; state.offline = true; toast('net', 'err', 'Нет интернета', 'Проверьте подключение. Как только связь вернётся, лаунчер обновится сам.', null, 0); });
 
 function showServers(r) {
     state.servers = r.servers;
@@ -255,6 +291,7 @@ function promosOf(x) {
 }
 const promoHtml = (x) => promosOf(x).map((p) => `<span class="promo-tag ${p.cls}" title="${esc(p.h)}">${esc(p.t)}</span>`).join('');
 function renderPromos() {
+  if (SAVER) { $('#promos').innerHTML = ''; $('#chip-promo').hidden = true; $('#payday-x').hidden = true; return; } // старые данные об акциях только запутают
   const by = {};
   state.servers.forEach((s) => promosOf(s).forEach((p) => { (by[p.k] = by[p.k] || { ...p, n: [] }).n.push(s); }));
   // общий множитель проекта, если по серверам он не указан
@@ -300,6 +337,7 @@ function onPing(p) {
 }
 if (T) T.event.listen('ping-result', ({ payload }) => onPing(payload));
 function pingAll() {
+  if (SAVER) return;
   const list = state.servers.map((s) => [s.number, s.host, s.port]);
   invoke('ping_servers', { list }).then((res) => res.forEach(onPing))
     .catch((e) => { $('#srv-total').textContent = 'пинг: ' + e; });
@@ -307,7 +345,7 @@ function pingAll() {
 
 function pingHtml(n) {
   const p = state.pings[n];
-  if (!p) return '<span class="ping">…</span>';
+  if (!p) return SAVER ? '<span class="ping" title="Экономия трафика: пинг не измеряется">—</span>' : '<span class="ping">…</span>';
   if (p.ms == null) return '<span class="ping bad" title="Сервер не ответил на пинг">—</span>';
   const cls = p.ms < 60 ? 'good' : p.ms < 120 ? 'mid' : 'bad';
   return `<span class="ping ${cls}" title="${p.method === 'samp' ? 'SA-MP query' : 'ICMP ping'}">${p.ms < 1 ? '&lt;1' : p.ms} мс</span>`;
@@ -398,7 +436,7 @@ async function doLaunch(st, safe = false) {
   if (!x) { setStatus(st, 'Выберите сервер', 'err'); return false; }
   if (!/^[A-Za-z0-9_\[\]\.\$@=()]{3,24}$/.test(nick)) { setStatus(st, 'Ник: 3–24 латинских символа, например Nick_Name', 'err'); return false; }
   try {
-    if (state.settings.opts.check_base) {
+    if (state.settings.opts.check_base && !SAVER) {
       setStatus(st, 'Проверяю базовые файлы…');
       const r = await invoke('check_files', { onlyBase: true });
       if (r.changed.length && !await ask(`Изменено базовых файлов: ${r.changed.length} (${r.changed.slice(0, 5).map((c) => c.path).join(', ')}). Всё равно запустить?`, 'Запустить')) {
@@ -761,6 +799,7 @@ function allRow(dir, text, kind = '', pct = null) {
   if (pct != null) li.querySelector('.progress-bar').style.width = pct + '%';
 }
 $('#all-check').addEventListener('click', async () => {
+  if (needNet($('#all-status'))) return;
   const bs = state.settings.builds || [];
   if (!bs.length) { setStatus($('#all-status'), 'Сначала добавьте хотя бы одну сборку.', 'err'); return; }
   $('#all-check').disabled = true; $('#all-dl').disabled = true;
@@ -907,7 +946,7 @@ function scriptUpdate(li) {
 // ---------- инструменты сайта, проверка игры, скриншоты ----------
 async function loadTools() {
   let l = [];
-  try { l = await invoke('get_tools'); } catch (e) {}
+  if (!SAVER) try { l = await invoke('get_tools'); } catch (e) {}
   if (l.length) cache.set('tools', l); else { const c = cache.get('tools'); if (c) l = c.v; }
   $('#tools-grid').innerHTML = l.length
     ? l.map((n) => `<div class="news-card" data-url="${esc(n.url)}"><div class="news-cover">${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy">` : ''}</div>
@@ -988,6 +1027,7 @@ $('#shots-reload').addEventListener('click', () => { loadShots(); });
 
 // ---------- что нового ----------
 const CHANGELOG = [
+  ['0.6.1', ['Режим «Экономия трафика» в настройках: лаунчер совсем не выходит в интернет, автообновление тоже выключается. Игра запускается как обычно.', 'Убрали неоновую вывеску со стандартного фона: она путалась с кнопкой «Играть».']],
   ['0.6.0', ['Установка игры с нуля: лаунчер скачает её с официального CDN Аризоны, обрыв связи не страшен.', 'Кнопка «Запустить без скриптов»: сразу видно, виноват ли скрипт в вылете.', 'Наборы скриптов: запомните, что включено, и переключайте одним нажатием.', 'Сборку можно привязать к аккаунту.', 'Галерея: фильтры по дате, виду, серверу, нику и сборке.', 'Трей: крестик может сворачивать лаунчер к часам, есть запуск вместе с Windows.', 'Перенос настроек на другой компьютер одним файлом, без паролей.', 'Простой вид без снега, картинок и анимации.', 'Исправлено: файлы деревьев и оружия не докачивались при обновлении игры.']],
   ['0.5.1', ['Лаунчер снова спрашивает перед удалением аккаунта или сборки, скачиванием файлов во все сборки и закрытием игры.', 'В мини-режиме можно выбрать сборку.', 'Изменили или удалили выбранный аккаунт — ник и сервер над кнопкой «Играть» меняются сразу.', 'Скриншоты из игры переехали в отдельную вкладку «Галерея».', 'Главный экран без большого баннера Telegram: чат открывается кнопкой в шапке.', 'Иконка Telegram в шапке вместо текстового символа.']],
   ['0.5.0', ['Раздел «Инструменты»: калькуляторы и таблицы arz-wiki.com, проверка «Игра не запускается?» и галерея скриншотов.', 'Форк сборки: копия папки игры одной кнопкой.', 'Скрипты: кнопка «Обновить» ставит скачанную версию сама, выключатель отключает скрипт без удаления.', 'Уведомление Windows о x2 и x4 PayDay на выбранном сервере (в настройках, изначально выключено).', 'Окно «Что нового» и история версий.']],
@@ -1039,6 +1079,7 @@ function showAd() {
   el.innerHTML = `${a.image ? `<img src="${esc(a.image)}" alt="">` : ''}<span class="ad-text"><b>${esc(a.title)}</b><span>${esc(a.text)}</span></span>${a.ad ? '<i class="ad-mark">реклама</i>' : ''}`;
 }
 async function loadBanners() {
+  if (SAVER) return;
   state.ads = await invoke('get_banners');
   showAd();
 }
@@ -1051,6 +1092,7 @@ new ResizeObserver(() => { const el = $('#ad'); el.classList.toggle('tiny', !el.
 let lastScan = null;
 async function runScan(onlyBase) {
   const st = $('#upd-status');
+  if (needNet(st)) return;
   $('#dl-btn').disabled = true; $('#upd-list').innerHTML = '';
   setStatus(st, 'Скачиваю список файлов с CDN Аризоны…');
   try {
@@ -1085,12 +1127,12 @@ if (T) T.event.listen('upd-progress', ({ payload: p }) => {
 
 // ---------- лента arz-wiki ----------
 async function loadFeed() {
-  let f = await invoke('get_feed');
+  let f = SAVER ? { news: [], scripts: [], posts: [] } : await invoke('get_feed');
   if (f.news.length || f.scripts.length) cache.set('feed', f);
   else {
     const c = cache.get('feed');
     if (c) f = c.v;
-    else toast('wiki', 'err', 'Статьи arz-wiki.com не загрузились', 'Проверьте интернет или VPN.', { label: 'Повторить', run: () => loadFeed().catch(() => {}) });
+    else if (!SAVER) toast('wiki', 'err', 'Статьи arz-wiki.com не загрузились', 'Проверьте интернет или VPN.', { label: 'Повторить', run: () => loadFeed().catch(() => {}) });
   }
   if (!f.news.length) f.news = f.posts;
   state.feed = f;
@@ -1217,6 +1259,7 @@ setInterval(() => { if (document.body.classList.contains('mode-mini')) refreshKi
 // ---------- автообновление лаунчера ----------
 // auto — при запуске: ставим сами, если игра не запущена. Одну версию сами пробуем только раз, чтобы не зациклиться.
 async function checkUpdate(auto = false, manual = false) {
+  if (SAVER) { if (manual) needNet(); return; }
   const r = await invoke('check_update');
   $('#ver-line').textContent = `версия ${r.current}`;
   $('#foot-ver').textContent = 'v' + r.current;
@@ -1239,20 +1282,37 @@ $('#upd-check').addEventListener('click', () => checkUpdate(false, true).catch((
 $('#ui-autoupd').addEventListener('change', (e) => { ui.set('autoupd', e.target.checked); drawFoot(); });
 // Полоска внизу: включено ли автообновление, и кнопка на случай, если лаунчер перестал работать
 function drawFoot() {
-  const on = ui.get('autoupd', true);
+  const on = ui.get('autoupd', true) && !SAVER;
   $('#ui-autoupd').checked = on;
+  $('#ui-autoupd').disabled = SAVER;
   $('.foot').hidden = on; // пока автообновление включено, полоска не нужна
+  $('.foot').classList.toggle('is-saver', SAVER);
+  if (SAVER) {
+    $('#foot-upd').classList.add('off');
+    $('#foot-upd-text').textContent = 'Экономия трафика: лаунчер не выходит в интернет, автообновление выключено';
+    $('#foot-toggle').textContent = 'выключить экономию';
+    $('#foot-toggle').title = 'Лаунчер снова будет загружать новости, серверы и обновления';
+    return;
+  }
   $('#foot-upd').classList.toggle('off', !on);
   $('#foot-upd-text').textContent = on ? 'Автообновление включено' : 'Автообновление выключено';
   $('#foot-toggle').textContent = on ? 'выключить' : 'включить';
   $('#foot-toggle').title = on ? 'Лаунчер перестанет обновляться сам. Новые версии — только по кнопке «Проверить обновления»' : 'Лаунчер снова будет обновляться сам при запуске';
 }
 $('#foot-toggle').addEventListener('click', () => {
+  if (SAVER) { setSaver(false); return; }
   const on = !ui.get('autoupd', true);
   ui.set('autoupd', on); drawFoot();
   toast('autoupd', on ? 'ok' : 'info', on ? 'Автообновление включено' : 'Автообновление выключено', on ? 'Новые версии лаунчер поставит сам при запуске.' : 'Теперь проверяйте обновления кнопкой внизу окна.', null, 5000);
 });
 $('#foot-check').addEventListener('click', () => checkUpdate(false, true).catch(() => {}));
+$('#ui-saver').addEventListener('change', (e) => setSaver(e.target.checked));
+{
+  const t = sessionStorage.getItem('arzSaverToast');
+  sessionStorage.removeItem('arzSaverToast');
+  if (t === '1') toast('saver', 'ok', 'Экономия трафика включена', 'Лаунчер больше не выходит в интернет: новости, серверы, пинг и автообновление выключены. Игра запускается как обычно.', null, 9000);
+  else if (t === '0') toast('saver', 'ok', 'Экономия трафика выключена', 'Лаунчер снова загружает новости, серверы и обновления.', null, 5000);
+}
 $('#ui-payday').addEventListener('change', async (e) => {
   const on = e.target.checked;
   try { await invoke('payday_notify_set', { on }); state.settings.payday_notify = on; const tr = state.settings.opts.tray_close; if (on) toast('pd', 'ok', 'Напоминание о PayDay включено', 'Сейчас Windows покажет пробное уведомление.' + (tr ? '' : ' Чтобы напоминания приходили и после закрытия окна, включите трей.'), tr ? null : { label: 'Включить трей', run: () => setTray(true) }, 12000); }
@@ -1388,7 +1448,7 @@ function drawHistory(servers) {
 
 // ---------- официальные новости Arizona RP и фон-обновление ----------
 function setPhoto() {
-  const src = ui.get('simple', false) ? '' : state.ownBg || (ui.get('photo', true) && state.official && state.official.news[0] ? state.official.news[0].image : '');
+  const src = ui.get('simple', false) ? '' : state.ownBg || (!SAVER && ui.get('photo', true) && state.official && state.official.news[0] ? state.official.news[0].image : '');
   const bg = $('#bg'), mbg = $('#mini-bg');
   if (!src) { bg.classList.remove('photo'); mbg.classList.remove('photo'); return; }
   for (const [im, box] of [[$('#bg-img'), bg], [$('#mini-bg-img'), mbg]]) {
@@ -1401,7 +1461,7 @@ function setPhoto() {
   }
 }
 async function loadOfficial() {
-  const o = await invoke('get_official');
+  const o = SAVER ? { news: [] } : await invoke('get_official');
   if (o.news.length) cache.set('official', o);
   else if (state.official) return; // сеть моргнула — оставляем то, что уже показано
   else { const c = cache.get('official'); if (c) Object.assign(o, c.v); }
@@ -1479,7 +1539,7 @@ $('#ins-pick').addEventListener('click', async () => {
   insInfo();
 });
 $('#ins-start').addEventListener('click', async () => {
-  if (insOn) return;
+  if (insOn || needNet($('#ins-status'))) return;
   const st = $('#ins-status'), dir = $('#ins-dir').value, name = $('#ins-name').value;
   $('#ins-start').disabled = true;
   const info = await insInfo();

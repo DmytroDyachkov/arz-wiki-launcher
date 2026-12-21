@@ -69,7 +69,6 @@ body:not([data-page="home"]) .bg::after { background-color: rgba(13, 15, 19, .82
 @keyframes twinkle { 50% { opacity: .1; } }
 .neon-main { font: 900 70px var(--font); fill: none; stroke: #ffd2a3; stroke-width: 3; letter-spacing: 4px; }
 .neon-sub { font: 700 26px var(--font); fill: #ff3fa4; letter-spacing: 8px; }
-.sign { animation: flicker 7s infinite; }
 @keyframes flicker { 0%, 91%, 93%, 97%, 100% { opacity: 1; } 92%, 96% { opacity: .55; } }
 .road-dash { animation: drive 1.2s linear infinite; }
 @keyframes drive { to { stroke-dashoffset: -44; } }
@@ -705,3 +704,4 @@ body.simple #page-home.active { justify-content: flex-start; padding-top: 12px; 
 #play-status.err { color: var(--red); }
 #play-safe { align-self: flex-start; padding: 6px 12px; border-radius: 8px; background: rgba(13, 15, 19, .82); color: #e6e9ef; }
 #play-safe:hover { background: var(--card-2); }
+.foot.is-saver .foot-sep, .foot.is-saver .foot-hint, .foot.is-saver #foot-check { display: none; }

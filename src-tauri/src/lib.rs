@@ -20,7 +20,15 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow};
 
-struct Net(reqwest::Client);
+/// HTTP-клиент лаунчера. При включённой экономии трафика (opts.saver) любой выход в интернет запрещён.
+struct Net { http: reqwest::Client, saver: std::sync::atomic::AtomicBool }
+const SAVER_MSG: &str = "Включена экономия трафика: лаунчер не выходит в интернет. Выключите её в настройках.";
+impl Net {
+    fn off(&self) -> bool { self.saver.load(std::sync::atomic::Ordering::Relaxed) }
+    fn c(&self) -> Result<&reqwest::Client, String> {
+        if self.off() { Err(SAVER_MSG.into()) } else { Ok(&self.http) }
+    }
+}
 /// Кеш манифеста: (адрес CDN + вариант текстур, список файлов).
 struct ManifestCache(Mutex<Option<(String, String, Vec<updater::Entry>)>>);
 /// Флаг отмены копирования сборки и признак, что копирование идёт.
@@ -72,6 +80,8 @@ fn save_settings(st: State<SettingsState>, settings: Settings) -> Result<(), Str
     s.accounts = old.accounts;
     s.builds = old.builds;
     s.installing = old.installing;
+    // экономию трафика меняет только saver_set
+    match old.opts.get("saver") { Some(v) => { s.opts.insert("saver".into(), *v); } None => { s.opts.remove("saver"); } }
     // папку поменяли в настройках — это папка активной сборки
     if !same_dir(&old.game_dir, &s.game_dir) && !s.builds.iter().any(|b| same_dir(&b.dir, &s.game_dir)) {
         if let Some(b) = s.builds.iter_mut().find(|b| same_dir(&b.dir, &old.game_dir)) {
@@ -96,12 +106,13 @@ fn detect_game_dir() -> Option<String> {
 
 #[tauri::command]
 async fn get_servers(net: State<'_, Net>) -> Result<servers::ServerList, String> {
-    servers::fetch(&net.0).await
+    servers::fetch(net.c()?).await
 }
 
 /// Пингует все серверы параллельно; каждый результат сразу уходит в интерфейс событием "ping-result".
 #[tauri::command]
-async fn ping_servers(app: AppHandle, list: Vec<(u32, String, u16)>) -> Vec<servers::PingResult> {
+async fn ping_servers(app: AppHandle, net: State<'_, Net>, list: Vec<(u32, String, u16)>) -> Result<Vec<servers::PingResult>, String> {
+    net.c()?;
     let futs = list.into_iter().map(|(n, h, p)| {
         let app = app.clone();
         async move {
@@ -110,7 +121,7 @@ async fn ping_servers(app: AppHandle, list: Vec<(u32, String, u16)>) -> Vec<serv
             r
         }
     });
-    futures_util::future::join_all(futs).await
+    Ok(futures_util::future::join_all(futs).await)
 }
 
 fn mask(args: &[String]) -> String {
@@ -377,7 +388,7 @@ fn script_install(st: State<SettingsState>, dir: String, file: String, path: Str
 
 #[tauri::command]
 async fn get_tools(net: State<'_, Net>) -> Result<Vec<news::Item>, String> {
-    news::tools(&net.0).await
+    news::tools(net.c()?).await
 }
 
 #[tauri::command]
@@ -434,9 +445,12 @@ async fn check_scripts(app: AppHandle, st: State<'_, SettingsState>, net: State<
     let cache = app.path().app_config_dir().map_err(|e| e.to_string())?.join("scripts-catalog.json");
     let fresh = std::fs::metadata(&cache).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() < 24 * 3600).unwrap_or(false);
     let cached: Option<Vec<news::Item>> = std::fs::read_to_string(&cache).ok().and_then(|t| serde_json::from_str(&t).ok());
-    let catalog = match (fresh && !force, cached) {
+    let catalog = if net.off() {
+        // без интернета: сверяем с сохранённым каталогом, а если его нет — просто показываем свои скрипты
+        cached.unwrap_or_default()
+    } else { match (fresh && !force, cached) {
         (true, Some(c)) if !c.is_empty() => c,
-        (_, old) => match news::scripts_catalog(&net.0).await {
+        (_, old) => match news::scripts_catalog(net.c()?).await {
             Ok(c) if !c.is_empty() => {
                 let _ = std::fs::write(&cache, serde_json::to_vec(&c).unwrap_or_default());
                 c
@@ -448,7 +462,7 @@ async fn check_scripts(app: AppHandle, st: State<'_, SettingsState>, net: State<
                 return Err("Каталог скриптов arz-wiki.com сейчас недоступен. Проверьте интернет и попробуйте через минуту.".into());
             }
         },
-    };
+    } };
     Ok(s.builds.iter().map(|b| match scripts::scan_local(Path::new(b.dir.trim())) {
         Ok(l) => BuildScripts { dir: b.dir.clone(), error: String::new(), scripts: scripts::compare(&l, &catalog) },
         Err(e) => BuildScripts { dir: b.dir.clone(), error: e, scripts: vec![] },
@@ -458,7 +472,7 @@ async fn check_scripts(app: AppHandle, st: State<'_, SettingsState>, net: State<
 // ---------- баннер ----------
 #[tauri::command]
 async fn get_banners(net: State<'_, Net>, ads: State<'_, AdUrls>) -> Result<Vec<news::Banner>, String> {
-    let list = news::fetch_banners(&net.0).await;
+    let list = news::fetch_banners(net.c()?).await;
     *ads.0.lock().unwrap() = list.iter().map(|b| b.url.clone()).collect();
     Ok(list)
 }
@@ -553,12 +567,12 @@ async fn get_manifest(net: &Net, cache: &ManifestCache, s: &Settings) -> Result<
             return Ok((b.clone(), v.clone()));
         }
     }
-    let (base, list) = match updater::manifest(&net.0, &base, variant).await {
+    let (base, list) = match updater::manifest(net.c()?, &base, variant).await {
         Ok(l) => (base, l),
         Err(e) => {
             // основной CDN не ответил — пробуем второй
             let alt = updater::cdn_base(1 - s.cdn.min(1), s.opt("test_branch"));
-            (alt.clone(), updater::manifest(&net.0, &alt, variant).await.map_err(|_| e)?)
+            (alt.clone(), updater::manifest(net.c()?, &alt, variant).await.map_err(|_| e)?)
         }
     };
     *cache.0.lock().unwrap() = Some((key, base.clone(), list.clone()));
@@ -586,7 +600,7 @@ async fn download_files(app: AppHandle, st: State<'_, SettingsState>, net: State
     let dir = work_dir(&s, &dir)?;
     let (base, list) = get_manifest(&net, &cache, &s).await?;
     let emit = move |mut p: updater::Progress| { p.tag = tag.clone(); let _ = app.emit("upd-progress", p); };
-    updater::download(&emit, &net.0, &base, &dir, &list, &paths).await
+    updater::download(&emit, net.c()?, &base, &dir, &list, &paths).await
 }
 
 // ---------- установка игры с нуля ----------
@@ -638,10 +652,11 @@ async fn install_start(app: AppHandle, st: State<'_, SettingsState>, net: State<
     ins.cancel.store(false, Ordering::SeqCst);
     let run = async {
         *cache.0.lock().unwrap() = None; // список берём свежий: за время установки могло выйти обновление
+        net.c()?;
         let (base, list) = get_manifest(&net, &cache, &cur(&st)).await.map_err(|_| "Не получилось взять список файлов с CDN Аризоны. Проверьте интернет или VPN.".to_string())?;
         installing_set(&st, &p.to_string_lossy())?;
         let emit = |x: updater::Progress| { let _ = app.emit("install-progress", x); };
-        updater::install(&emit, &net.0, &base, &p, &list, &ins.cancel).await
+        updater::install(&emit, net.c()?, &base, &p, &list, &ins.cancel).await
     };
     let r = run.await;
     ins.busy.store(false, Ordering::SeqCst);
@@ -733,25 +748,36 @@ fn autostart_set(on: bool) -> Result<(), String> {
 
 #[tauri::command]
 async fn get_feed(net: State<'_, Net>) -> Result<news::Feed, String> {
-    Ok(news::fetch(&net.0).await)
+    Ok(news::fetch(net.c()?).await)
 }
 
 #[tauri::command]
 async fn get_official(net: State<'_, Net>) -> Result<news::Official, String> {
-    Ok(news::fetch_official(&net.0).await)
+    Ok(news::fetch_official(net.c()?).await)
+}
+
+/// Экономия трафика: лаунчер перестаёт ходить в интернет совсем (новости, серверы, пинг, обновления).
+#[tauri::command]
+fn saver_set(st: State<SettingsState>, net: State<Net>, on: bool) -> Result<(), String> {
+    let mut s = cur(&st);
+    s.opts.insert("saver".into(), on);
+    st.save(&s)?;
+    *st.data.lock().unwrap() = s;
+    net.saver.store(on, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
 }
 
 #[tauri::command]
 async fn check_update(net: State<'_, Net>) -> Result<self_update::CheckResult, String> {
-    Ok(self_update::check(&net.0).await)
+    Ok(self_update::check(net.c()?).await)
 }
 
 #[tauri::command]
 async fn install_update(app: AppHandle, net: State<'_, Net>) -> Result<(), String> {
-    let r = self_update::check(&net.0).await;
+    let r = self_update::check(net.c()?).await;
     let u = r.available.ok_or("Обновлений нет")?;
     let hidden = app.get_webview_window("main").map(|w| !w.is_visible().unwrap_or(true)).unwrap_or(false);
-    self_update::install(&net.0, &u, hidden).await?;
+    self_update::install(net.c()?, &u, hidden).await?;
     app.exit(0);
     Ok(())
 }
@@ -872,7 +898,8 @@ pub fn run() {
                 .user_agent(concat!("ARZ-Wiki-Launcher/", env!("CARGO_PKG_VERSION"), " (+https://arz-wiki.com)"))
                 .connect_timeout(std::time::Duration::from_secs(6))
                 .build()?;
-            app.manage(Net(client));
+            let saver = app.state::<SettingsState>().data.lock().unwrap().opt("saver");
+            app.manage(Net { http: client, saver: saver.into() });
             app.manage(ManifestCache(Mutex::new(None)));
             app.manage(AdUrls(Mutex::new(vec![])));
             app.manage(CopyState { cancel: Default::default(), busy: Default::default() });
@@ -888,7 +915,11 @@ pub fn run() {
             if silent_update {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let client = handle.state::<Net>().0.clone();
+                    if handle.state::<Net>().off() {
+                        handle.exit(0);
+                        return;
+                    }
+                    let client = handle.state::<Net>().http.clone();
                     let r = self_update::check(&client).await;
                     if let Some(u) = r.available {
                         if let Err(e) = self_update::install(&client, &u, false).await {
@@ -922,6 +953,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
+            saver_set,
             save_settings,
             detect_game_dir,
             get_servers,
