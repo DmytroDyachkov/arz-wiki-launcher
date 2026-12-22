@@ -389,12 +389,19 @@ pub struct ImportInfo {
     pub meta: Meta,
     pub files: usize,
     pub bytes: u64,
-    /// Программы внутри: .asi, .dll, .exe, .cs, .cleo — то, что может навредить.
     pub programs: Vec<String>,
     pub scripts: usize,
+    /// Обычный zip с модами, а не файл .arzbuild из лаунчера.
+    pub plain: bool,
+    /// Сколько файлов из архива не берём (файлы клиента Аризоны, логи, кеш).
+    pub skipped: usize,
 }
 
 const PROGRAM_EXT: [&str; 7] = [".asi", ".dll", ".exe", ".cs", ".cleo", ".bat", ".cmd"];
+/// Файлы клиента Аризоны: из чужого архива их не ставим, старые версии ломают игру.
+const PLAIN_SKIP: [&str; 6] = ["gta_sa.exe", "samp.dll", "samp.exe", "samp.saa", "core.asi", "azvoice.asi"];
+/// Папки, которые лежат в корне игры. По ним понимаем, где в архиве начинается игра.
+const GAME_DIRS: [&str; 18] = ["moonloader", "cleo", "modloader", "models", "data", "audio", "anim", "text", "sampfuncs", "arizona", "cef", "lib", "mods", "movies", "resource", "enbseries", "scripts", "samp"];
 
 fn safe_rel(name: &str) -> Option<String> {
     let n = name.replace('\\', "/");
@@ -404,22 +411,84 @@ fn safe_rel(name: &str) -> Option<String> {
     Some(n)
 }
 
-pub fn import_info(path: &Path) -> Result<ImportInfo, String> {
-    let f = std::fs::File::open(path).map_err(|e| format!("Файл не открылся: {e}"))?;
-    let mut z = zip::ZipArchive::new(f).map_err(|_| "Это не файл сборки (.arzbuild)".to_string())?;
-    let meta: Meta = {
-        let mut m = z.by_name(META).map_err(|_| "В файле нет arzbuild.json — это не сборка из arz-wiki launcher".to_string())?;
+/// Лишние внешние папки архива («Моя сборка/…»): начало пути, которое надо отрезать.
+pub fn zip_prefix(names: &[String]) -> String {
+    let mut prefix = String::new();
+    for _ in 0..4 {
+        let mut first: HashSet<&str> = HashSet::new();
+        let mut file_here = false;
+        for n in names.iter().filter_map(|n| n.strip_prefix(prefix.as_str())) {
+            match n.split_once('/') {
+                Some((a, _)) => { first.insert(a); }
+                None => file_here = true,
+            }
+        }
+        let Some(one) = first.iter().next().copied() else { break };
+        if first.len() != 1 || file_here || GAME_DIRS.contains(&one.to_lowercase().as_str()) {
+            break;
+        }
+        prefix = format!("{prefix}{one}/");
+    }
+    prefix
+}
+
+/// Как устроен архив: файл .arzbuild (есть arzbuild.json) или обычный zip с модами.
+struct Layout {
+    meta: Option<Meta>,
+    prefix: String,
+}
+
+fn layout<R: Read + std::io::Seek>(z: &mut zip::ZipArchive<R>) -> Result<Layout, String> {
+    if let Ok(mut m) = z.by_name(META) {
         let mut s = String::new();
         m.read_to_string(&mut s).map_err(|e| e.to_string())?;
-        serde_json::from_str(&s).map_err(|_| "arzbuild.json повреждён".to_string())?
-    };
-    let (mut files, mut bytes, mut programs, mut scripts) = (0, 0u64, vec![], 0);
+        let meta = serde_json::from_str(&s).map_err(|_| "arzbuild.json повреждён".to_string())?;
+        return Ok(Layout { meta: Some(meta), prefix: String::new() });
+    }
+    let mut names = vec![];
     for i in 0..z.len() {
         let e = z.by_index(i).map_err(|e| e.to_string())?;
-        if e.is_dir() || e.name() == META {
+        if !e.is_dir() {
+            names.push(e.name().replace('\\', "/"));
+        }
+    }
+    Ok(Layout { meta: None, prefix: zip_prefix(&names) })
+}
+
+/// Куда положить файл архива относительно папки игры. None — этот файл не берём.
+fn entry_rel(name: &str, lay: &Layout) -> Result<Option<String>, String> {
+    let n = safe_rel(name).ok_or_else(|| format!("В файле есть опасный путь: {name}"))?;
+    if lay.meta.is_some() {
+        return Ok((n != META).then_some(n));
+    }
+    let Some(rel) = n.strip_prefix(lay.prefix.as_str()) else { return Ok(None) };
+    if rel.is_empty() || PLAIN_SKIP.contains(&rel.to_lowercase().as_str()) || export_skip(rel, true) {
+        return Ok(None);
+    }
+    Ok(Some(rel.to_string()))
+}
+
+fn open_zip(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
+    let f = std::fs::File::open(path).map_err(|e| format!("Файл не открылся: {e}"))?;
+    zip::ZipArchive::new(f).map_err(|_| "Это не файл сборки: нужен .arzbuild или обычный zip. Архивы rar и 7z лаунчер не ставит.".to_string())
+}
+
+/// Что внутри файла сборки: показываем игроку до установки. Программы (.asi, .dll, .exe, .cs) перечисляем поимённо.
+pub fn import_info(path: &Path) -> Result<ImportInfo, String> {
+    let mut z = open_zip(path)?;
+    let lay = layout(&mut z)?;
+    let (mut files, mut bytes, mut programs, mut scripts, mut skipped) = (0, 0u64, vec![], 0, 0);
+    for i in 0..z.len() {
+        let e = z.by_index(i).map_err(|e| e.to_string())?;
+        if e.is_dir() {
             continue;
         }
-        let Some(n) = safe_rel(e.name()) else { return Err(format!("В файле есть опасный путь: {}", e.name())) };
+        let Some(n) = entry_rel(e.name(), &lay)? else {
+            if e.name() != META {
+                skipped += 1;
+            }
+            continue;
+        };
         files += 1;
         bytes += e.size();
         let l = n.to_lowercase();
@@ -429,35 +498,46 @@ pub fn import_info(path: &Path) -> Result<ImportInfo, String> {
             scripts += 1;
         }
     }
-    Ok(ImportInfo { meta, files, bytes, programs, scripts })
+    if files == 0 {
+        return Err("В архиве нет файлов для игры".into());
+    }
+    let plain = lay.meta.is_none();
+    let meta = lay.meta.unwrap_or_else(|| Meta { name: path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), ..Default::default() });
+    Ok(ImportInfo { meta, files, bytes, programs, scripts, plain, skipped })
 }
 
 /// Распаковывает моды поверх папки игры. Только пути внутри папки; arzbuild.json не кладём.
 pub fn import_unpack(path: &Path, dir: &Path, cancel: &AtomicBool, emit: &dyn Fn(u64, u64)) -> Result<usize, String> {
-    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut z = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
-    let total: u64 = (0..z.len()).filter_map(|i| z.by_index(i).ok().map(|e| e.size())).sum();
+    let mut z = open_zip(path)?;
+    let lay = layout(&mut z)?;
+    let mut total = 0u64;
+    for i in 0..z.len() {
+        let e = z.by_index(i).map_err(|e| e.to_string())?;
+        if !e.is_dir() && entry_rel(e.name(), &lay)?.is_some() {
+            total += e.size();
+        }
+    }
     let (mut done, mut n) = (0u64, 0);
     let mut buf = vec![0u8; 1 << 20];
     for i in 0..z.len() {
         let mut e = z.by_index(i).map_err(|e| e.to_string())?;
-        if e.is_dir() || e.name() == META {
+        if e.is_dir() {
             continue;
         }
-        let rel = e.enclosed_name().ok_or_else(|| format!("Опасный путь в файле: {}", e.name()))?;
-        let to = dir.join(&rel);
+        let Some(rel) = entry_rel(e.name(), &lay)? else { continue };
+        let to = dir.join(rel.replace('/', "\\"));
         if !to.starts_with(dir) {
             return Err(format!("Опасный путь в файле: {}", e.name()));
         }
         if let Some(d) = to.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        let mut out = std::fs::File::create(&to).map_err(|x| format!("{}: {x}", rel.display()))?;
+        let mut out = std::fs::File::create(&to).map_err(|x| format!("{rel}: {x}"))?;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Остановлено".into());
             }
-            let k = e.read(&mut buf).map_err(|x| format!("{}: {x}", rel.display()))?;
+            let k = e.read(&mut buf).map_err(|x| format!("{rel}: {x}"))?;
             if k == 0 {
                 break;
             }
@@ -470,7 +550,6 @@ pub fn import_unpack(path: &Path, dir: &Path, cancel: &AtomicBool, emit: &dyn Fn
     Ok(n)
 }
 
-// ---------- каталог сборок на GitHub ----------
 /// Метка (topic) репозитория, по которой лаунчер находит сборки игроков.
 pub const TOPIC: &str = "arz-wiki-build";
 
@@ -485,13 +564,87 @@ pub struct CatalogItem {
     pub updated: String,
     pub url: String,
     pub image: String,
+    /// Чем сборку узнаёт лаунчер: «owner/repo» для GitHub или «list:N» для записи из нашего списка.
+    pub id: String,
+    /// Прямая ссылка на файл (.arzbuild или .zip). Пусто — файл берётся из последнего выпуска репозитория.
+    pub file: String,
+    pub size: u64,
+    pub tags: Vec<String>,
+}
+
+/// Наш список сборок: catalog.json в репозитории лаунчера. В него сборку может добавить любой через запрос на GitHub.
+pub const LIST_URL: &str = "https://raw.githubusercontent.com/DmytroDyachkov/arz-wiki-launcher/main/catalog.json";
+
+/// Откуда лаунчер согласен качать файл сборки.
+pub fn ok_file(u: &str) -> bool {
+    ["https://github.com/", "https://raw.githubusercontent.com/", "https://arz-wiki.com/"].iter().any(|p| u.starts_with(p) && u.len() > p.len())
+        || (std::env::var_os("ARZ_LAUNCHER_CATALOG").is_some() && u.starts_with("http://127.0.0.1"))
+}
+
+/// Разбор catalog.json. Записи без названия или без годной ссылки пропускаем.
+pub fn parse_list(v: &serde_json::Value) -> Vec<CatalogItem> {
+    let s = |x: &serde_json::Value| x.as_str().unwrap_or("").trim().to_string();
+    let https = |u: String| if u.starts_with("https://") || ok_file(&u) { u } else { String::new() };
+    v["builds"].as_array().cloned().unwrap_or_default().iter().enumerate().filter_map(|(i, it)| {
+        let (name, repo, file) = (s(&it["name"]), s(&it["repo"]), s(&it["file"]));
+        let repo = if valid_repo(&repo) { repo } else { String::new() };
+        let file = if ok_file(&file) { file } else { String::new() };
+        if name.is_empty() || (repo.is_empty() && file.is_empty()) {
+            return None;
+        }
+        let mut image = https(s(&it["image"]));
+        if image.is_empty() && !repo.is_empty() {
+            image = format!("https://opengraph.githubassets.com/1/{repo}");
+        }
+        let mut url = https(s(&it["page"]));
+        if url.is_empty() && !repo.is_empty() {
+            url = format!("https://github.com/{repo}");
+        }
+        Some(CatalogItem {
+            name,
+            description: s(&it["description"]),
+            owner: s(&it["author"]),
+            avatar: String::new(),
+            stars: 0,
+            updated: s(&it["updated"]),
+            url,
+            image,
+            id: format!("list:{i}"),
+            file,
+            size: it["size"].as_u64().unwrap_or(0),
+            tags: it["tags"].as_array().map(|a| a.iter().map(|t| s(t)).filter(|t| !t.is_empty()).take(4).collect()).unwrap_or_default(),
+            repo,
+        })
+    }).collect()
+}
+
+pub async fn catalog_list(client: &reqwest::Client) -> Result<Vec<CatalogItem>, String> {
+    let url = std::env::var("ARZ_LAUNCHER_CATALOG").unwrap_or_else(|_| LIST_URL.to_string());
+    let r = client.get(&url).timeout(std::time::Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("Список сборок: сервер ответил {}", r.status()));
+    }
+    let v: serde_json::Value = r.json().await.map_err(|e| format!("catalog.json: {e}"))?;
+    Ok(parse_list(&v))
+}
+
+/// Весь каталог: сначала наш список, потом репозитории GitHub с меткой. Один источник не ответил — показываем другой.
+pub async fn catalog(client: &reqwest::Client) -> Result<Vec<CatalogItem>, String> {
+    let (list, topic) = futures_util::future::join(catalog_list(client), catalog_topic(client)).await;
+    if let (Err(_), Err(e)) = (&list, &topic) {
+        return Err(e.clone());
+    }
+    let mut all = list.unwrap_or_default();
+    let have: HashSet<String> = all.iter().filter(|x| !x.repo.is_empty()).map(|x| x.repo.to_lowercase()).collect();
+    all.extend(topic.unwrap_or_default().into_iter().filter(|x| !have.contains(&x.repo.to_lowercase())));
+    Ok(all)
 }
 
 fn gh(client: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
     client.get(url).header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28").timeout(std::time::Duration::from_secs(20))
 }
 
-pub async fn catalog(client: &reqwest::Client) -> Result<Vec<CatalogItem>, String> {
+pub async fn catalog_topic(client: &reqwest::Client) -> Result<Vec<CatalogItem>, String> {
     let url = format!("https://api.github.com/search/repositories?q=topic:{TOPIC}+fork:true&sort=updated&order=desc&per_page=60");
     let r = gh(client, &url).send().await.map_err(|e| e.to_string())?;
     if r.status().as_u16() == 403 || r.status().as_u16() == 429 {
@@ -513,6 +666,10 @@ pub async fn catalog(client: &reqwest::Client) -> Result<Vec<CatalogItem>, Strin
             updated: s(&it["pushed_at"]),
             url: s(&it["html_url"]),
             image: format!("https://opengraph.githubassets.com/1/{repo}"),
+            id: repo.clone(),
+            file: String::new(),
+            size: 0,
+            tags: vec![],
             repo,
         })
     }).collect())
@@ -562,7 +719,7 @@ pub async fn download(client: &reqwest::Client, a: &Asset, to: &PathBuf, emit: &
     }
     let r = client.get(&a.url).send().await.map_err(|e| e.to_string())?;
     if !r.status().is_success() {
-        return Err(format!("GitHub ответил {}", r.status()));
+        return Err(format!("Файл не скачался: сервер ответил {}", r.status()));
     }
     let total = r.content_length().unwrap_or(a.size);
     if let Some(d) = to.parent() {

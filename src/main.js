@@ -741,6 +741,7 @@ function buildPane(name) {
   if (name === 'cat' && !catLoaded) loadCatalog();
   $('.content').scrollTop = 0;
 }
+document.querySelector('.tab[data-tab="files"]').addEventListener('click', (e) => { if (e.isTrusted && !$('#builds-new').hidden) buildPane('scr'); });
 $('#bp-tabs').addEventListener('click', (e) => { const c = e.target.closest('[data-bp]'); if (c) buildPane(c.dataset.bp); });
 function showCard(sel) {
   buildPane('mine');
@@ -918,7 +919,9 @@ async function checkScripts(manual) {
           ${s.status === 'update' ? '<button class="scr-tag scr-upd" data-s-upd title="Откроется страница скрипта. Скачайте файл — лаунчер сам поставит его в сборку">Обновить</button>' : `<span class="scr-tag">${SCR[s.status][0]}</span>`}${scrSwitch(s)}</li>`).join('')}</ul>` : ''}
         ${off.length ? `<details class="scr-off"><summary>Нет в каталоге сайта: ${off.length}</summary><ul class="scr-list">${off.map((s) => `<li class="${s.off ? 'is-off' : ''}" data-dir="${esc(r.dir)}" data-file="${esc(s.file)}"><span class="scr-name">${esc(s.file)}</span>${scrSwitch(s)}</li>`).join('')}</ul></details>` : ''}</div>`;
     }).join('');
-    $('#builds-new').hidden = !upd; $('#builds-new').textContent = upd;
+    const tip = upd ? `Скриптов с новой версией: ${upd}. Список в разделе «Скрипты»` : '';
+    for (const el of [$('#builds-new'), $('#scr-new')]) { el.hidden = !upd; el.textContent = upd; el.title = tip; }
+    document.querySelector('.tab[data-tab="files"]').title = tip;
     setStatus(st, upd ? `Вышли новые версии: ${upd}. Нажмите «Обновить». Выключатель справа отключает скрипт, не удаляя его.` : found ? 'Новых версий не нашлось.' : 'В сборках нет скриптов из каталога сайта.', upd ? '' : 'ok');
     const key = 'arzScrUpd', was = +localStorage.getItem(key) || 0;
     if (document.body.classList.contains('mode-mini')) { $('#scr-check').disabled = false; return; } // в маленьком окне уведомление закрывает кнопки
@@ -1081,6 +1084,7 @@ $('#shots-reload').addEventListener('click', () => { loadShots(); });
 
 // ---------- что нового ----------
 const CHANGELOG = [
+  ['0.6.5', ['Цифра на вкладке «Сборки» теперь понятна: это число скриптов с новой версией. Она продублирована на разделе «Скрипты», а нажатие на вкладку сразу открывает этот раздел.', 'Список сборок и кнопки добавления новой сборки разнесены по отдельным карточкам.', 'Каталог сборок: появился общий список, куда сборку можно добавить без своего репозитория, карточки с превью, размером и метками.', 'Лаунчер ставит обычные zip-архивы с модами, а не только .arzbuild: кнопкой «Импорт из файла» и из каталога. Файлы клиента Аризоны из таких архивов не берёт.']],
   ['0.6.4', ['Вкладка «Сборки» стала проще: четыре раздела вместо одной длинной страницы — «Мои сборки», «Каталог», «Обновление» и «Скрипты». Формы добавления и установки открываются только когда нужны.', 'Исправлено: во время обновления игры кнопку «Обновить» можно было нажать повторно.', 'При обновлении лаунчера видно, сколько весит новая версия, сколько уже скачано, скорость и сколько осталось.']],
   ['0.6.3', ['«Поделиться» сборкой: моды сохраняются в один файл .arzbuild, друг ставит его кнопкой «Импорт из файла» — игра при этом берётся с CDN Аризоны.', 'Каталог сборок игроков во вкладке «Сборки»: установка в пару кликов. Сборки никто не проверяет, перед установкой лаунчер покажет, какие программы внутри.', 'Разбор вылетов во вкладке «Инструменты»: что упало, какой скрипт или мод виноват и что сделать. Там же журнал MoonLoader и выключатели сторонних .asi.']],
   ['0.6.2', ['Исправлено: обновление сборок не трогало core.asi, samp.dll, gta_sa.exe и файл лимитов, из-за этого после обновления игра могла вылетать или не запускаться (ошибка fastman92 про Weapon type ID). Теперь сборки обновляются так же, как официальным лаунчером, и старые файлы карты удаляются.', 'Когда выходит обновление Аризоны, вместо «Играть» появляется кнопка «Обновить»: она скачает только изменённые файлы.', 'При скачивании видны скорость и сколько осталось.', 'Если игра вылетела и висит с окном ошибки, лаунчер так и пишет и закрывает её одной кнопкой. «Играть» тоже закроет её сама.', 'Лаунчер устанавливается на компьютер: ярлык на рабочем столе и в «Пуске», удалить можно через «Установленные приложения» Windows.']],
@@ -1885,16 +1889,18 @@ async function exportDialog(id) {
   plan();
 }
 
-async function importDialog(path, from = '') {
+async function importDialog(path, from = '', cat = null) {
   let i;
   try { i = await invoke('build_import_info', { path }); } catch (e) { toast('xfer', 'err', 'Файл сборки не открылся', String(e)); return; }
   const bl = state.settings.builds || [], act = activeBuild();
   if (!bl.length) { toast('xfer', 'err', 'Сначала нужна игра', 'Добавьте сборку с чистой игрой или установите игру с нуля — моды ставятся поверх неё.'); return; }
   const opts = bl.map((b) => `<option value="${esc(b.id)}" ${act && act.id === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
   const m = i.meta;
+  if (cat && i.plain) { m.name = cat.name; m.author = cat.owner || ''; m.note = cat.description || ''; }
   modal(`Сборка «${m.name}»`, `<div class="xfer">
     <p class="small">${m.author ? `Автор: <b>${esc(m.author)}</b> · ` : ''}${from ? `${esc(from)} · ` : ''}файлов: ${i.files}, ${fmtSize(i.bytes)}, скриптов: ${i.scripts}${m.created ? ` · ${esc(m.created)}` : ''}${m.new_textures ? ' · новые текстуры' : ''}</p>
     ${m.note ? `<p class="muted small">${esc(m.note)}</p>` : ''}
+    ${i.plain ? `<p class="muted small">Это обычный архив с модами. Файлы клиента Аризоны, логи и кеш из него не ставлю${i.skipped ? ` (пропущу файлов: ${i.skipped})` : ''}.</p>` : ''}
     ${i.programs.length ? `<div class="warn-box"><b>В сборке есть программы (${i.programs.length}):</b> .asi, .dll и подобные. Они запускаются вместе с игрой и могут украсть аккаунт, если автор недобросовестный. Ставьте, только если доверяете автору.<div class="xfer-progs">${i.programs.map(esc).join('<br>')}</div></div>` : ''}
     <label class="opt"><input type="radio" name="xf-mode" value="new" checked> <span class="opt-label">Новая сборка — копия выбранной, моды кладутся в копию</span></label>
     <label class="opt"><input type="radio" name="xf-mode" value="into"> <span class="opt-label">Поверх выбранной сборки (её файлы заменятся)</span></label>
@@ -1920,7 +1926,7 @@ async function importDialog(path, from = '') {
   };
 }
 $('#build-import').addEventListener('click', async () => {
-  const p = await T.dialog.open({ title: 'Файл сборки', filters: [{ name: 'Сборка arz-wiki launcher', extensions: ['arzbuild'] }] });
+  const p = await T.dialog.open({ title: 'Файл сборки', filters: [{ name: 'Сборка (.arzbuild) или архив с модами (.zip)', extensions: ['arzbuild', 'zip'] }] });
   if (p) importDialog(p);
 });
 $('#build-list').addEventListener('click', (e) => { const id = e.target.closest('[data-b-exp]')?.dataset.bExp; if (id) exportDialog(id); });
@@ -1933,22 +1939,31 @@ async function loadCatalog(force = false) {
   g.innerHTML = '<div class="muted">Загрузка…</div>';
   let l;
   try { l = await invoke('catalog_list', { force }); catLoaded = true; } catch (e) { g.innerHTML = `<div class="muted">Каталог не загрузился: ${esc(e)}</div>`; return; }
-  g.innerHTML = l.length ? l.map((x) => `<div class="news-card cat-card">
-      <div class="news-cover"><img src="${esc(x.image)}" alt="" loading="lazy"></div>
+  catItems = l;
+  g.innerHTML = l.length ? l.map((x) => {
+    const d = x.updated ? new Date(x.updated) : null;
+    const meta = [x.owner && `<span>${esc(x.owner)}</span>`, x.stars ? `<span>★ ${x.stars}</span>` : '', x.size ? `<span>${fmtSize(x.size)}</span>` : '', d && !isNaN(d) ? `<span>${esc(d.toLocaleDateString('ru'))}</span>` : ''].filter(Boolean).join('');
+    return `<div class="news-card cat-card">
+      <div class="news-cover${x.image ? '' : ' no-img'}">${x.image ? `<img src="${esc(x.image)}" alt="" loading="lazy">` : ''}${(x.tags || []).length ? `<div class="cat-tags">${x.tags.map((t) => `<span class="news-tag">${esc(t)}</span>`).join('')}</div>` : ''}</div>
       <div class="news-body"><div class="news-title">${esc(x.name)}</div>
-        <div class="cat-meta">${x.avatar ? `<img src="${esc(x.avatar)}" alt="">` : ''}<span>${esc(x.owner)}</span><span>★ ${x.stars}</span><span>${esc(new Date(x.updated).toLocaleDateString('ru'))}</span></div>
+        <div class="cat-meta">${x.avatar ? `<img src="${esc(x.avatar)}" alt="">` : ''}${meta}</div>
         ${x.description ? `<div class="cat-desc">${esc(x.description)}</div>` : ''}
-        <div class="cat-btns"><button class="btn btn-accent" data-cat="${esc(x.repo)}">Установить</button><button class="btn" data-url="${esc(x.url)}">GitHub ↗</button></div></div></div>`).join('')
-    : '<div class="muted">Пока никто не выложил сборку. Станьте первым: «Поделиться» у своей сборки → выложите файл на GitHub с меткой arz-wiki-build.</div>';
+        <div class="cat-btns"><button class="btn btn-accent" data-cat="${esc(x.id)}">Установить</button>${x.url ? `<button class="btn" data-url="${esc(x.url)}">Подробнее ↗</button>` : ''}</div></div></div>`;
+  }).join('')
+    : '<div class="muted">В каталоге пока пусто. Чтобы добавить сборку, пришлите ссылку на архив с модами — как это сделать, написано ниже.</div>';
 }
+let catItems = [];
+// Картинка не загрузилась — показываем заглушку, а не пустую рамку
+$('#cat-grid').addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.news-cover')) { e.target.closest('.news-cover').classList.add('no-img'); e.target.remove(); } }, true);
 $('#cat-refresh').addEventListener('click', () => loadCatalog(true));
 $('#cat-grid').addEventListener('click', async (e) => {
-  const repo = e.target.closest('[data-cat]')?.dataset.cat;
-  if (!repo || xferOn) return;
   const btn = e.target.closest('[data-cat]');
+  if (!btn || xferOn) return;
+  const x = catItems.find((c) => c.id === btn.dataset.cat);
+  if (!x) return;
   btn.disabled = true;
-  modal(`Сборка ${repo}`, `<div class="xfer"><div class="warn-box"><b>Сборку выложил игрок, мы её не проверяли.</b> Сначала скачаю файл и покажу, что внутри, — ставить или нет, решите сами.</div>${xferProg}</div>`);
-  try { const p = await invoke('catalog_fetch', { repo }); importDialog(p, `github.com/${repo}`); }
+  modal(`Сборка «${x.name}»`, `<div class="xfer"><div class="warn-box"><b>Сборку выложил игрок, мы её не проверяли.</b> Сначала скачаю файл и покажу, что внутри, — ставить или нет, решите сами.</div>${xferProg}</div>`);
+  try { const p = await invoke('catalog_fetch', { id: x.id }); importDialog(p, x.repo ? `github.com/${x.repo}` : 'каталог arz-wiki', x); }
   catch (err) { setStatus($('#xfer-status'), String(err), 'err'); }
   btn.disabled = false;
 });

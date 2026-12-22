@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "arz-wiki-launcher"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "ed25519-dalek",
  "filetime",

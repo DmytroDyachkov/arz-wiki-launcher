@@ -1,6 +1,6 @@
 [package]
 name = "arz-wiki-launcher"
-version = "0.6.4"
+version = "0.6.5"
 description = "Кастомный лаунчер Arizona RP от arz-wiki.com"
 edition = "2021"
 

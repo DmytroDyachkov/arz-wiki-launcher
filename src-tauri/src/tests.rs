@@ -612,7 +612,7 @@ async fn catalog_live() {
     assert!(mods::valid_repo("user/my-build") && !mods::valid_repo("a/b/c") && !mods::valid_repo("../x") && !mods::valid_repo("a/.."));
     let l = mods::catalog(&client()).await.unwrap();
     println!("сборок в каталоге: {}", l.len());
-    assert!(l.iter().all(|x| mods::valid_repo(&x.repo)));
+    assert!(l.iter().all(|x| mods::valid_repo(&x.repo) || mods::ok_file(&x.file)));
     // в репозитории лаунчера файла .arzbuild нет — должна быть понятная ошибка, а не паника
     let e = mods::latest_asset(&client(), "DmytroDyachkov/arz-wiki-launcher").await.unwrap_err();
     assert!(e.contains(".arzbuild"), "{e}");
@@ -624,4 +624,62 @@ async fn catalog_live() {
     let body = std::fs::read_to_string(&to).unwrap();
     assert!(body.contains("\"version\"") && *last.lock().unwrap() == body.len() as u64);
     let _ = std::fs::remove_dir_all(to.parent().unwrap());
+}
+
+#[test]
+fn plain_zip_import() {
+    use std::io::Write;
+    let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(mods::zip_prefix(&n(&["Моя сборка/moonloader/a.lua", "Моя сборка/skygfx.asi"])), "Моя сборка/");
+    assert_eq!(mods::zip_prefix(&n(&["a/b/moonloader/a.lua", "a/b/cleo/x.cs"])), "a/b/");
+    assert_eq!(mods::zip_prefix(&n(&["moonloader/a.lua"])), "", "папку игры не отрезаем");
+    assert_eq!(mods::zip_prefix(&n(&["moonloader/a.lua", "skygfx.asi"])), "");
+
+    let d = fresh("arz-plain-zip");
+    let file = d.join("Зимняя сборка.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    let o = zip::write::SimpleFileOptions::default();
+    for (p, b) in [("Сборка/moonloader/a.lua", "script"), ("Сборка/skygfx.asi", "mod"), ("Сборка/gta_sa.exe", "old client"), ("Сборка/moonloader/moonloader.log", "log"), ("Сборка/models/gta3.img", "textures")] {
+        z.start_file(p, o).unwrap();
+        z.write_all(b.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+    let i = mods::import_info(&file).unwrap();
+    assert!(i.plain && i.files == 3 && i.skipped == 2 && i.scripts == 1, "{i:?}");
+    assert_eq!(i.programs, vec!["skygfx.asi".to_string()]);
+    assert_eq!(i.meta.name, "Зимняя сборка");
+    let game = d.join("game");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("gta_sa.exe"), "new client").unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(mods::import_unpack(&file, &game, &cancel, &|_, _| {}).unwrap(), 3);
+    assert_eq!(std::fs::read_to_string(game.join("moonloader/a.lua")).unwrap(), "script");
+    assert_eq!(std::fs::read_to_string(game.join("models/gta3.img")).unwrap(), "textures");
+    assert_eq!(std::fs::read_to_string(game.join("gta_sa.exe")).unwrap(), "new client", "клиент Аризоны из архива не берём");
+    assert!(!game.join("moonloader/moonloader.log").exists() && !game.join("Сборка").exists());
+
+    // архив с путём наружу отклоняем
+    let bad = d.join("bad.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&bad).unwrap());
+    z.start_file("../evil.asi", o).unwrap();
+    z.write_all(b"x").unwrap();
+    z.finish().unwrap();
+    assert!(mods::import_info(&bad).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn catalog_list_parse() {
+    let v: serde_json::Value = serde_json::from_str(r#"{"builds":[
+        {"name":"Зимняя","author":"Vasya","description":"снег","file":"https://github.com/a/b/releases/download/v1/w.zip","image":"https://raw.githubusercontent.com/a/b/main/p.png","size":123,"tags":["зима","слабый ПК"]},
+        {"name":"Из репозитория","repo":"user/my-build"},
+        {"name":"Плохая ссылка","file":"http://evil.example/x.zip"},
+        {"name":"","file":"https://github.com/a/b/x.zip"},
+        {"name":"Чужой диск","file":"https://disk.yandex.ru/d/xxx"}
+    ]}"#).unwrap();
+    let l = mods::parse_list(&v);
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert!(l[0].id == "list:0" && l[0].owner == "Vasya" && l[0].size == 123 && l[0].tags.len() == 2 && l[0].repo.is_empty());
+    assert!(l[1].file.is_empty() && l[1].repo == "user/my-build" && l[1].image.contains("opengraph") && l[1].url == "https://github.com/user/my-build");
+    assert!(mods::ok_file("https://arz-wiki.com/launcher/builds/a.zip") && !mods::ok_file("https://github.com/") && !mods::ok_file("https://github.com.evil.ru/a.zip"));
 }

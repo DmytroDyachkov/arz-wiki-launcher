@@ -208,16 +208,20 @@
               <button class="chip active" data-bp="mine">Мои сборки</button>
               <button class="chip" data-bp="cat">Каталог</button>
               <button class="chip" data-bp="upd">Обновление</button>
-              <button class="chip" data-bp="scr">Скрипты</button>
+              <button class="chip" data-bp="scr">Скрипты<i class="chip-n" id="scr-new" hidden></i></button>
             </div>
           </div>
           <div class="bp" id="bp-mine">
             <div class="card">
+              <div class="card-head"><span>Мои сборки</span></div>
               <ul class="acc-list" id="build-list"></ul>
-              <div class="row gap bp-add">
+            </div>
+            <div class="card">
+              <div class="card-head"><span>Добавить сборку</span></div>
+              <div class="row gap">
                 <button class="btn btn-accent" id="build-add">＋ Добавить папку с игрой</button>
                 <button class="btn" id="ins-open">Скачать игру с нуля</button>
-                <button class="btn" id="build-import" title="Поставить сборку из файла .arzbuild, который вам прислали">Импорт из файла</button>
+                <button class="btn" id="build-import" title="Поставить сборку из файла .arzbuild или обычного zip-архива с модами">Импорт из файла</button>
               </div>
               <div class="status">Сборка — это отдельная папка с игрой. «Форк» копирует её целиком: в копии можно менять моды и скрипты, исходная не пострадает.</div>
             </div>
@@ -261,7 +265,7 @@
             <div class="card-head"><span>Каталог сборок игроков</span><button class="link-btn" id="cat-refresh">Обновить</button></div>
             <div class="warn-box"><b>Сборки выкладывают сами игроки, мы их не проверяем.</b> В модах (.asi, .dll, .cs) и скриптах бывают вирусы и стилеры аккаунтов. Ставьте сборки только от авторов, которым доверяете, и проверяйте подозрительные файлы на <a data-url="https://www.virustotal.com/">VirusTotal</a>. Игра при установке берётся с официального CDN Аризоны, из сборки приходят только моды.</div>
             <div class="news-grid cat-grid" id="cat-grid"><div class="muted">Откройте вкладку, и каталог загрузится.</div></div>
-            <div class="status" id="cat-status">Хотите добавить свою сборку? Нажмите «Поделиться» у сборки и выложите файл на GitHub — <a data-url="https://github.com/DmytroDyachkov/arz-wiki-launcher#каталог-сборок">как это сделать</a>.</div>
+            <div class="status" id="cat-status">Хотите добавить сборку? Свою — кнопкой «Поделиться», чужую — ссылкой на архив с модами. <a data-url="https://github.com/DmytroDyachkov/arz-wiki-launcher#каталог-сборок">Как это сделать</a>.</div>
           </div>
           </div>
           <div class="bp" id="bp-upd" hidden>

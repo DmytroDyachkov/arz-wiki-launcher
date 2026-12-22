@@ -842,12 +842,19 @@ async fn catalog_list(net: State<'_, Net>, cat: State<'_, Catalog>, force: bool)
     Ok(l)
 }
 
-/// Скачивает файл сборки из последнего выпуска автора. Возвращает путь к файлу.
+/// Скачивает файл сборки: по прямой ссылке из нашего списка или из последнего выпуска автора. Возвращает путь к файлу.
 #[tauri::command]
-async fn catalog_fetch(app: AppHandle, net: State<'_, Net>, repo: String) -> Result<String, String> {
-    let a = mods::latest_asset(net.c()?, &repo).await?;
+async fn catalog_fetch(app: AppHandle, net: State<'_, Net>, cat: State<'_, Catalog>, id: String) -> Result<String, String> {
+    let item = cat.0.lock().unwrap().as_ref().and_then(|(_, l)| l.iter().find(|x| x.id == id).cloned()).ok_or("Обновите каталог и попробуйте ещё раз")?;
+    let a = if item.file.is_empty() {
+        mods::latest_asset(net.c()?, &item.repo).await?
+    } else {
+        mods::Asset { url: item.file.clone(), name: item.name.clone(), size: item.size, tag: String::new() }
+    };
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("catalog");
-    let to = dir.join(format!("{}.arzbuild", repo.replace('/', "__")));
+    let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let ext = if a.url.to_lowercase().ends_with(".arzbuild") || item.file.is_empty() { "arzbuild" } else { "zip" };
+    let to = dir.join(format!("{safe}.{ext}"));
     let emit = |d: u64, t: u64| { let _ = app.emit("xfer-progress", ("download", d, t)); };
     mods::download(net.c()?, &a, &to, &emit).await?;
     Ok(to.to_string_lossy().to_string())
