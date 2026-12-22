@@ -1085,8 +1085,9 @@ $('#shots-reload').addEventListener('click', () => { loadShots(); });
 
 // ---------- что нового ----------
 const CHANGELOG = [
+  ['0.7.1', ['В блоке «Акции и события» больше нет строки «новый сервер»: метка из API Аризоны означает «рекомендуем новичкам», а не новый сервер.']],
   ['0.7.0', ['Уведомление Windows о новой версии скрипта. Щелчок открывает страницу скрипта на arz-wiki.com. Сам лаунчер скрипты не обновляет.',
-    'Блок «Акции и события» на главной: x2 и x4, новые серверы и новости об ивентах и обновлениях. Уведомления об акциях теперь приходят и по избранным серверам.',
+    'Блок «Акции и события» на главной: x2 и x4 и новости об ивентах и обновлениях. Уведомления об акциях теперь приходят и по избранным серверам.',
     'Откат сборки. Перед установкой модов поверх сборки лаунчер сохраняет заменяемые файлы, кнопка «Вернуть как было» возвращает всё назад.',
     'Сравнение двух сборок: какими модами и скриптами они отличаются.',
     'Настройки игры без запуска: лимит FPS, чат, дальность прорисовки. Они в «Настройках».',
@@ -2026,7 +2027,6 @@ function renderEvents() {
   const rows = [];
   if (!SAVER) {
     (state.promoList || []).forEach((p) => rows.push(`<li><span class="promo-tag ${p.cls}">${esc(p.t)}</span><span class="ev-t">${esc(p.where)}</span><button class="btn" data-promo>Серверы</button></li>`));
-    state.servers.filter((s) => s.recommended).slice(0, 2).forEach((s) => rows.push(`<li><span class="news-tag new">новый</span><span class="ev-t">Сервер ${esc(s.name)} · онлайн ${s.online.toLocaleString('ru')}</span><button class="btn" data-ev-srv="${s.number}">Выбрать</button></li>`));
   }
   ((state.feed && state.feed.news) || []).filter(isEvent).slice(0, 3).forEach((n) => rows.push(`<li data-url="${esc(n.url)}"><span class="news-tag">${esc(n.tag)}</span><span class="ev-t">${esc(n.title)}</span><span class="muted small">${n.date ? new Date(n.date).toLocaleDateString('ru') : ''}</span><button class="btn">Читать ↗</button></li>`));
   $('#home-events').hidden = !rows.length;
