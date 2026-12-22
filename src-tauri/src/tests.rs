@@ -586,7 +586,7 @@ fn build_file_roundtrip() {
     assert_eq!((info.meta.name.as_str(), info.files, info.scripts, info.programs.clone()), ("Моя сборка", 3, 1, vec!["skygfx.asi".to_string()]));
     let dst = fresh("arz-import-dst");
     std::fs::write(dst.join("gta_sa.exe"), b"official").unwrap();
-    assert_eq!(mods::import_unpack(&out, &dst, &stop, &|_, _| {}).unwrap(), 3);
+    assert_eq!(mods::import_unpack(&out, &dst, &stop, &|_, _| {}, None).unwrap(), 3);
     assert_eq!(std::fs::read(dst.join("data/weapon.dat")).unwrap(), b"modded weapons");
     assert!(dst.join("moonloader/MyScript.lua").exists() && !dst.join("arzbuild.json").exists());
     // архив с выходом из папки не принимаем
@@ -652,7 +652,7 @@ fn plain_zip_import() {
     std::fs::create_dir_all(&game).unwrap();
     std::fs::write(game.join("gta_sa.exe"), "new client").unwrap();
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    assert_eq!(mods::import_unpack(&file, &game, &cancel, &|_, _| {}).unwrap(), 3);
+    assert_eq!(mods::import_unpack(&file, &game, &cancel, &|_, _| {}, None).unwrap(), 3);
     assert_eq!(std::fs::read_to_string(game.join("moonloader/a.lua")).unwrap(), "script");
     assert_eq!(std::fs::read_to_string(game.join("models/gta3.img")).unwrap(), "textures");
     assert_eq!(std::fs::read_to_string(game.join("gta_sa.exe")).unwrap(), "new client", "клиент Аризоны из архива не берём");
@@ -682,4 +682,141 @@ fn catalog_list_parse() {
     assert!(l[0].id == "list:0" && l[0].owner == "Vasya" && l[0].size == 123 && l[0].tags.len() == 2 && l[0].repo.is_empty());
     assert!(l[1].file.is_empty() && l[1].repo == "user/my-build" && l[1].image.contains("opengraph") && l[1].url == "https://github.com/user/my-build");
     assert!(mods::ok_file("https://arz-wiki.com/launcher/builds/a.zip") && !mods::ok_file("https://github.com/") && !mods::ok_file("https://github.com.evil.ru/a.zip"));
+}
+
+/// Точка отката: установка модов поверх сборки возвращается назад целиком.
+#[test]
+fn snapshot_rollback() {
+    use crate::care;
+    use std::io::Write;
+    let d = fresh("arz-snap");
+    let game = d.join("game");
+    std::fs::create_dir_all(game.join("moonloader")).unwrap();
+    std::fs::write(game.join("moonloader/a.lua"), "old script").unwrap();
+    std::fs::write(game.join("keep.asi"), "mine").unwrap();
+    let file = d.join("mods.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    let o = zip::write::SimpleFileOptions::default();
+    for (p, b) in [("moonloader/a.lua", "new script"), ("moonloader/lib/x.lua", "lib"), ("new.asi", "mod")] {
+        z.start_file(p, o).unwrap();
+        z.write_all(b.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut snap = care::SnapWriter::new(&game, "Установка «Тест»", 1000);
+    assert_eq!(mods::import_unpack(&file, &game, &cancel, &|_, _| {}, Some(&mut snap)).unwrap(), 3);
+    assert!(snap.finish().unwrap());
+    assert_eq!(std::fs::read_to_string(game.join("moonloader/a.lua")).unwrap(), "new script");
+    let l = care::snaps(&game);
+    assert!(l.len() == 1 && l[0].id == "1000" && l[0].replaced == 1 && l[0].added == 2 && l[0].size > 0, "{l:?}");
+    assert!(care::restore(&game, "../1000").is_err() && care::restore(&game, "7").is_err());
+    assert_eq!(care::restore(&game, "1000").unwrap(), (1, 2));
+    assert_eq!(std::fs::read_to_string(game.join("moonloader/a.lua")).unwrap(), "old script");
+    assert!(!game.join("new.asi").exists() && !game.join("moonloader/lib").exists() && game.join("keep.asi").exists());
+    assert!(care::snaps(&game).is_empty() && !game.join(care::BACKUP_DIR).exists());
+    // держим только три точки, откатить можно только свежую
+    for t in [1u64, 2, 3, 4] {
+        std::fs::write(game.join("keep.asi"), format!("v{t}")).unwrap();
+        let mut s = care::SnapWriter::new(&game, "x", t);
+        s.before_write("keep.asi").unwrap();
+        std::fs::write(game.join("keep.asi"), "after").unwrap();
+        s.finish().unwrap();
+    }
+    let ids: Vec<String> = care::snaps(&game).into_iter().map(|s| s.id).collect();
+    assert_eq!(ids, ["4", "3", "2"]);
+    assert!(care::restore(&game, "3").is_err());
+    care::restore(&game, "4").unwrap();
+    assert_eq!(std::fs::read_to_string(game.join("keep.asi")).unwrap(), "v4");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn builds_compare() {
+    use crate::care;
+    let d = fresh("arz-compare");
+    let (a, b) = (d.join("a"), d.join("b"));
+    for g in [&a, &b] {
+        std::fs::create_dir_all(g.join("moonloader")).unwrap();
+        std::fs::create_dir_all(g.join("cleo")).unwrap();
+        std::fs::write(g.join("same.asi"), "1").unwrap();
+        std::fs::write(g.join("bass.dll"), "lib").unwrap();
+    }
+    std::fs::write(a.join("moonloader/helper.lua"), "script_name('Helper')\nscript_version('1.0')").unwrap();
+    std::fs::write(b.join("moonloader/helper.lua"), "script_name('Helper')\nscript_version('2.0')").unwrap();
+    std::fs::write(a.join("only_a.asi.arzoff"), "x").unwrap();
+    std::fs::write(b.join("cleo/radar.cs"), "xx").unwrap();
+    std::fs::create_dir_all(b.join("modloader/Snow/models")).unwrap();
+    std::fs::write(b.join("modloader/Snow/models/a.txd"), "12345").unwrap();
+    let la = care::mod_list(&a);
+    assert!(la.iter().any(|m| m.rel == "only_a.asi" && m.off) && !la.iter().any(|m| m.rel == "bass.dll"), "{la:?}");
+    let r = care::compare(&la, &care::mod_list(&b));
+    let got: Vec<(String, String)> = r.rows.iter().map(|x| (x.rel.clone(), x.kind.clone())).collect();
+    assert_eq!(got, [("cleo/radar.cs", "b"), ("modloader/Snow/", "b"), ("moonloader/helper.lua", "diff"), ("only_a.asi", "a")].map(|(x, y)| (x.to_string(), y.to_string())));
+    let h = r.rows.iter().find(|x| x.kind == "diff").unwrap();
+    assert!(h.ver_a == "1.0" && h.ver_b == "2.0" && r.same == 1 && r.rows[1].size_b == 5, "{r:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn junk_scan_clean() {
+    use crate::care;
+    let d = fresh("arz-junk");
+    let (game, cache) = (d.join("game"), d.join("cache"));
+    for p in ["moonloader", "cef/cache/a", "crashlog", "models", "_arzwiki_backup/5/files"] {
+        std::fs::create_dir_all(game.join(p)).unwrap();
+    }
+    std::fs::create_dir_all(&cache).unwrap();
+    for (p, b) in [("arizona.log", "12"), ("moonloader/moonloader.log", "123"), ("cef/!CEFLOG.1.2.txt", "1"), ("crashlog/c.txt", "1234"), ("cef/cache/a/data_0", "12345"),
+        ("models/gta3.img.arzpart", "123456"), ("_arzwiki_backup/5/info.json", "{}"), ("gta_sa.exe", "game"), ("moonloader/a.lua", "s"), ("cef/libcef.dll", "lib"), ("moonloader/notes.txt", "t")] {
+        std::fs::write(game.join(p), b).unwrap();
+    }
+    std::fs::write(cache.join("list_0.zip"), "1234567").unwrap();
+    let s = care::junk_scan(&game, &cache);
+    let got: Vec<(&str, usize, u64, bool)> = s.iter().map(|j| (j.key.as_str(), j.files, j.size, j.on)).collect();
+    assert_eq!(got, [("logs", 4, 10, true), ("cef", 1, 5, true), ("parts", 1, 6, true), ("backup", 1, 2, false), ("dl", 1, 7, true)]);
+    assert_eq!(care::junk_clean(&game, &cache, &["logs".into(), "cef".into(), "parts".into(), "dl".into(), "nope".into()]), (7, 28));
+    for keep in ["gta_sa.exe", "moonloader/a.lua", "cef/libcef.dll", "moonloader/notes.txt", "_arzwiki_backup/5/info.json"] {
+        assert!(game.join(keep).exists(), "{keep}");
+    }
+    assert!(!game.join("cef/cache/a").exists() && !game.join("arizona.log").exists() && !cache.join("list_0.zip").exists());
+    assert_eq!(care::junk_clean(&game, &cache, &["backup".into()]), (1, 2));
+    assert!(!game.join(care::BACKUP_DIR).exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn game_cfg_patch() {
+    use crate::care;
+    let text = "fontsize=0\r\naudioproxyoff=0\r\nmulticore=1\r\nfpslimit=0\r\nfontface=Arial\r\n";
+    let v = care::parse_cfg(text);
+    assert!(v["fpslimit"] == 0 && v["multicore"] == 1 && !v.contains_key("audioproxyoff"));
+    let set: std::collections::BTreeMap<String, i32> = [("fpslimit", 500), ("pagesize", 15), ("fontsize", -9)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let out = care::patch_cfg(text, &set).unwrap();
+    assert_eq!(out, "fontsize=-3\r\naudioproxyoff=0\r\nmulticore=1\r\nfpslimit=90\r\nfontface=Arial\r\npagesize=15\r\n");
+    assert!(care::patch_cfg(text, &[("exec".to_string(), 1)].into_iter().collect()).is_err());
+    assert!(care::patch_cfg(text, &[("fpslimit".to_string(), 0)].into_iter().collect()).unwrap().contains("fpslimit=0"));
+
+    let mut set_file = vec![0u8; 2900];
+    set_file[0] = 6;
+    set_file[0xB2F..0xB33].copy_from_slice(&1.2f32.to_le_bytes());
+    assert!(care::patch_draw(&set_file[..2899], 50).is_none() && care::patch_draw(&vec![0u8; 2900], 50).is_none());
+    let new = care::patch_draw(&set_file, 100).unwrap();
+    assert_eq!(f32::from_le_bytes(new[0xB2F..0xB33].try_into().unwrap()), care::DRAW_MAX);
+    assert!(new[..0xB2F] == set_file[..0xB2F] && new[0xB33..] == set_file[0xB33..]);
+    assert_eq!(care::draw_pct(1.2), 31);
+    assert_eq!(care::draw_pct(care::draw_value(31)), 31);
+
+    let d = fresh("arz-gamecfg");
+    let samp = d.join("GTA San Andreas User Files/SAMP");
+    std::fs::create_dir_all(&samp).unwrap();
+    assert!(!care::cfg_read(&d).found && care::cfg_write(&d, &set, None).is_err());
+    std::fs::write(samp.join("sa-mp.cfg"), b"fontface=\xD8\xF0\xE8\xF4\xF2\r\nfpslimit=60\r\n").unwrap();
+    std::fs::write(d.join("GTA San Andreas User Files/arizona.set"), &set_file).unwrap();
+    care::cfg_write(&d, &set, Some(0)).unwrap();
+    let raw = std::fs::read(samp.join("sa-mp.cfg")).unwrap();
+    assert!(raw.starts_with(b"fontface=\xD8\xF0\xE8\xF4\xF2\r\nfpslimit=90\r\n"), "русские буквы в файле не портим");
+    let c = care::cfg_read(&d);
+    assert!(c.found && c.values["fpslimit"] == 90 && c.values["pagesize"] == 15 && c.draw == Some(0), "{c:?}");
+    assert!(d.join("GTA San Andreas User Files/arizona.set.arzwiki.bak").exists());
+    let _ = std::fs::remove_dir_all(&d);
 }

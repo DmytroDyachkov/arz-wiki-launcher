@@ -100,6 +100,10 @@
               <button class="btn btn-green" data-url="https://arz-wiki.com/arz-rp/articles/">Гайды</button>
             </div>
           </div>
+          <div class="home-events" id="home-events" hidden>
+            <div class="sec-head"><span>Акции и события</span><button class="ulink" data-url="https://arz-wiki.com/arz-rp/articles/">новости на сайте →</button></div>
+            <ul class="ev-list" id="ev-list"></ul>
+          </div>
           <div class="home-wiki">
             <div class="sec-head"><span>Свежее на ARZ WIKI</span><button class="ulink" data-goto="news">всё →</button></div>
             <div class="slides" id="home-news"><div class="muted">Загрузка…</div></div>
@@ -199,6 +203,17 @@
               <div class="status" id="acc-status"></div>
             </div>
           </div>
+          <div class="card" id="stat-card">
+            <div class="card-head"><span>Сколько наиграно</span>
+              <span class="help" data-help="Лаунчер считает время по своему журналу запусков: когда вы нажали «Играть» и когда игра закрылась. Запуски через официальный лаунчер сюда не попадают. Журнал лежит только на этом компьютере и никуда не отправляется.">?</span>
+              <div class="chips stat-period" id="stat-period">
+                <button class="chip active" data-sp="7">7 дней</button>
+                <button class="chip" data-sp="30">30 дней</button>
+                <button class="chip" data-sp="0">Всё время</button>
+              </div>
+            </div>
+            <div id="stat-out"><div class="muted">Откройте вкладку, и лаунчер посчитает.</div></div>
+          </div>
         </section>
 
         <!-- Файлы игры -->
@@ -209,11 +224,13 @@
               <button class="chip" data-bp="cat">Каталог</button>
               <button class="chip" data-bp="upd">Обновление</button>
               <button class="chip" data-bp="scr">Скрипты<i class="chip-n" id="scr-new" hidden></i></button>
+              <button class="chip" data-bp="junk">Очистка</button>
             </div>
           </div>
           <div class="bp" id="bp-mine">
             <div class="card">
-              <div class="card-head"><span>Мои сборки</span></div>
+              <div class="card-head"><span>Мои сборки</span>
+                <button class="btn card-btn" id="build-cmp" hidden title="Показать, какими модами и скриптами отличаются две сборки">Сравнить две сборки</button></div>
               <ul class="acc-list" id="build-list"></ul>
             </div>
             <div class="card">
@@ -266,6 +283,19 @@
             <div class="warn-box"><b>Сборки выкладывают сами игроки, мы их не проверяем.</b> В модах (.asi, .dll, .cs) и скриптах бывают вирусы и стилеры аккаунтов. Ставьте сборки только от авторов, которым доверяете, и проверяйте подозрительные файлы на <a data-url="https://www.virustotal.com/">VirusTotal</a>. Игра при установке берётся с официального CDN Аризоны, из сборки приходят только моды.</div>
             <div class="news-grid cat-grid" id="cat-grid"><div class="muted">Откройте вкладку, и каталог загрузится.</div></div>
             <div class="status" id="cat-status">Хотите добавить сборку? Свою — кнопкой «Поделиться», чужую — ссылкой на архив с модами. <a data-url="https://github.com/DmytroDyachkov/arz-wiki-launcher#каталог-сборок">Как это сделать</a>.</div>
+          </div>
+          </div>
+          <div class="bp" id="bp-junk" hidden>
+          <div class="card">
+            <div class="card-head"><span>Очистка мусора</span>
+              <span class="help" data-help="Лаунчер считает, сколько места занимают журналы, дампы вылетов, кеш встроенного браузера игры, недокачанные файлы и скачанные архивы сборок. Удаляет только то, что вы отметили. Игра при этом должна быть закрыта.">?</span></div>
+            <div class="row gap">
+              <label class="field grow"><span>Сборка</span><select id="junk-build" class="input"></select></label>
+              <button class="btn btn-blue align-end" id="junk-scan">Посчитать</button>
+            </div>
+            <div id="junk-list"></div>
+            <div class="row gap"><button class="btn btn-accent" id="junk-clean" disabled>Очистить выбранное</button></div>
+            <div class="status" id="junk-status">Лаунчер покажет, что можно удалить и сколько места освободится. Моды, скрипты, настройки и скриншоты он не трогает.</div>
           </div>
           </div>
           <div class="bp" id="bp-upd" hidden>
@@ -403,6 +433,27 @@
             <code id="cmd-preview"></code>
           </details>
         </div>
+        <div class="card" id="gcfg-card">
+          <div class="card-head"><span>Настройки игры без запуска</span>
+            <span class="help" data-help="Лаунчер меняет файл sa-mp.cfg и настройки графики в папке «Документы → GTA San Andreas User Files». Игра должна быть закрыта, иначе при выходе она запишет свои значения поверх. Оконный режим включается переключателем ниже. Разрешение экрана игра хранит не числами, а номером режима видеокарты, поэтому его меняйте в меню самой игры.">?</span></div>
+          <div class="row gap">
+            <label class="field grow"><span>Лимит FPS</span>
+              <select id="gc-fps" class="input"><option value="">не менять</option><option value="0">как решит игра</option><option>30</option><option>45</option><option>60</option><option>75</option><option>90</option></select></label>
+            <label class="field grow"><span>Строк в чате</span>
+              <select id="gc-page" class="input"><option value="">не менять</option><option>10</option><option>12</option><option>14</option><option>15</option><option>16</option><option>18</option><option>20</option></select></label>
+            <label class="field grow"><span>Шрифт чата</span>
+              <select id="gc-font" class="input"><option value="">не менять</option><option value="-3">−3 (мелкий)</option><option value="-2">−2</option><option value="-1">−1</option><option value="0">0 (обычный)</option><option value="1">+1</option><option value="2">+2</option><option value="3">+3</option><option value="4">+4</option><option value="5">+5 (крупный)</option></select></label>
+          </div>
+          <label class="field"><span>Дальность прорисовки: <b id="gc-draw-v">—</b></span><input type="range" id="gc-draw" min="0" max="100" step="1" value="0" disabled></label>
+          <label class="opt"><span class="switch"><input type="checkbox" id="gc-time"><span></span></span>
+            <span class="opt-label">Время у сообщений чата<div class="opt-key">timestamp</div></span></label>
+          <label class="opt"><span class="switch"><input type="checkbox" id="gc-head"><span></span></span>
+            <span class="opt-label">Персонаж не вертит головой за камерой<div class="opt-key">disableheadmove</div></span></label>
+          <label class="opt"><span class="switch"><input type="checkbox" id="gc-multi"><span></span></span>
+            <span class="opt-label">Использовать несколько ядер процессора<div class="opt-key">multicore</div></span></label>
+          <div class="row gap"><button class="btn btn-accent" id="gc-save" disabled>Записать в игру</button></div>
+          <div class="status" id="gc-status"></div>
+        </div>
       <div id="opts"></div>
       <div class="card">
         <div class="card-head"><span>Лаунчер</span></div>
@@ -425,8 +476,14 @@
           <span class="opt-label">Напоминать о PayDay<div class="opt-key">уведомление Windows за 5 минут</div></span>
           <span class="help" data-help="В 55 минут каждого часа Windows покажет уведомление «До PayDay 5 минут», чтобы вы успели зайти в игру. Работает, пока лаунчер открыт или свёрнут в трей. Если игра уже запущена, уведомление не приходит.">?</span></label>
         <label class="opt"><span class="switch"><input type="checkbox" id="ui-promo"><span></span></span>
-          <span class="opt-label">Сообщать о x2 и x4 PayDay<div class="opt-key">уведомление Windows, выбранный сервер</div></span>
-          <span class="help" data-help="Когда на выбранном сервере начинается x2 или x4 PayDay, Windows покажет уведомление. Один раз в день для каждой акции. Работает, пока лаунчер открыт или свёрнут в трей.">?</span></label>
+          <span class="opt-label">Сообщать об акциях и событиях<div class="opt-key">x2 и x4 на ваших серверах, новые ивенты</div></span>
+          <span class="help" data-help="Windows покажет уведомление, когда на выбранном или избранном сервере начинается x2 или x4 PayDay либо донат, и когда на arz-wiki.com выходит новость об ивенте или обновлении. Одна акция — одно уведомление в день. Работает, пока лаунчер открыт или свёрнут в трей.">?</span></label>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-scrnotify"><span></span></span>
+          <span class="opt-label">Сообщать о новых версиях скриптов<div class="opt-key">щелчок открывает страницу скрипта</div></span>
+          <span class="help" data-help="Раз в несколько часов лаунчер сверяет ваши скрипты с каталогом arz-wiki.com. Если вышла версия новее, Windows покажет уведомление. Щелчок по нему открывает страницу скрипта на сайте: скачайте файл, и лаунчер сам поставит его в сборку. Сам лаунчер скрипты не обновляет.">?</span></label>
+        <label class="opt"><span class="switch"><input type="checkbox" id="ui-srvup"><span></span></span>
+          <span class="opt-label">Сообщать, когда избранный сервер поднялся<div class="opt-key">после рестарта или падения</div></span>
+          <span class="help" data-help="Если избранный сервер был недоступен, а потом на него снова зашли игроки, Windows покажет уведомление. Избранные серверы с онлайном ещё видны в меню значка лаунчера у часов: правая кнопка мыши по значку.">?</span></label>
         <label class="opt"><span class="switch"><input type="checkbox" id="ui-tray"><span></span></span>
           <span class="opt-label">Крестик сворачивает в трей<div class="opt-key">лаунчер остаётся у часов</div></span>
           <span class="help" data-help="Лаунчер не закроется, а спрячется к значкам у часов, и напоминания о PayDay будут приходить. Открыть: щёлкните по значку. Закрыть совсем: правая кнопка по значку, «Выход».">?</span></label>

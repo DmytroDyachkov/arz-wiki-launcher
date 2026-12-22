@@ -1,3 +1,4 @@
+mod care;
 mod credentials;
 mod extras;
 mod install;
@@ -471,6 +472,135 @@ async fn check_scripts(app: AppHandle, st: State<'_, SettingsState>, net: State<
     }).collect())
 }
 
+// ---------- откат, сравнение, очистка, настройки игры, статистика ----------
+fn build_dir(st: &State<SettingsState>, id: &str) -> Result<std::path::PathBuf, String> {
+    let s = cur(st);
+    let b = s.builds.iter().find(|b| b.id == id).ok_or("Сборка не найдена")?;
+    let d = std::path::PathBuf::from(b.dir.trim());
+    if !d.is_dir() {
+        return Err("Папка сборки не найдена на диске".into());
+    }
+    Ok(d)
+}
+
+fn game_closed(what: &str) -> Result<(), String> {
+    if launch::game_count() > 0 {
+        return Err(format!("Сначала закройте игру: {what}"));
+    }
+    Ok(())
+}
+
+/// Папка «Документы». В проверочном запуске её подменяет ARZ_LAUNCHER_DOCS, чтобы не трогать настройки настоящей игры.
+fn docs_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    match std::env::var_os("ARZ_LAUNCHER_DOCS") {
+        Some(d) => Ok(d.into()),
+        None => app.path().document_dir().map_err(|e| e.to_string()),
+    }
+}
+
+fn dl_cache(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_cache_dir().map_err(|e| e.to_string())?.join("catalog"))
+}
+
+#[tauri::command]
+fn build_snaps(st: State<SettingsState>, id: String) -> Result<Vec<care::Snap>, String> {
+    Ok(care::snaps(&build_dir(&st, &id)?))
+}
+
+#[tauri::command]
+async fn build_restore(st: State<'_, SettingsState>, id: String, snap: String) -> Result<(usize, usize), String> {
+    game_closed("файлы сборки заняты.")?;
+    let d = build_dir(&st, &id)?;
+    tokio::task::spawn_blocking(move || care::restore(&d, &snap)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn build_compare(st: State<'_, SettingsState>, a: String, b: String) -> Result<care::Diff, String> {
+    let (da, db) = (build_dir(&st, &a)?, build_dir(&st, &b)?);
+    tokio::task::spawn_blocking(move || care::compare(&care::mod_list(&da), &care::mod_list(&db))).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn junk_scan(app: AppHandle, st: State<'_, SettingsState>, id: String) -> Result<Vec<care::Junk>, String> {
+    let (d, c) = (build_dir(&st, &id)?, dl_cache(&app)?);
+    tokio::task::spawn_blocking(move || care::junk_scan(&d, &c)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn junk_clean(app: AppHandle, st: State<'_, SettingsState>, id: String, keys: Vec<String>) -> Result<(usize, u64), String> {
+    game_closed("она держит журналы и кеш открытыми.")?;
+    let (d, c) = (build_dir(&st, &id)?, dl_cache(&app)?);
+    tokio::task::spawn_blocking(move || care::junk_clean(&d, &c, &keys)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn game_cfg_get(app: AppHandle) -> Result<care::GameCfg, String> {
+    Ok(care::cfg_read(&docs_dir(&app)?))
+}
+
+#[tauri::command]
+fn game_cfg_set(app: AppHandle, values: std::collections::BTreeMap<String, i32>, draw: Option<u8>) -> Result<care::GameCfg, String> {
+    game_closed("при выходе она запишет свои настройки поверх.")?;
+    let d = docs_dir(&app)?;
+    care::cfg_write(&d, &values, draw)?;
+    Ok(care::cfg_read(&d))
+}
+
+/// Журнал запусков игры для статистики: только время, ник, сервер и сборка. Лежит и считается на этом ПК.
+#[tauri::command]
+fn get_sessions(log: State<sessions::Sessions>) -> Vec<sessions::Session> {
+    log.list.lock().unwrap().clone()
+}
+
+/// Избранные серверы с онлайном в меню значка у часов.
+#[tauri::command]
+fn tray_set(app: AppHandle, items: Vec<(u32, String)>, tip: String) -> Result<(), String> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let Some(tray) = app.tray_by_id("main") else { return Ok(()) };
+    let e = |x: tauri::Error| x.to_string();
+    let menu = Menu::new(&app).map_err(e)?;
+    for (n, label) in items.iter().take(10) {
+        let text: String = label.chars().take(60).collect();
+        menu.append(&MenuItem::with_id(&app, format!("srv:{n}"), text, true, None::<&str>).map_err(e)?).map_err(e)?;
+    }
+    if !items.is_empty() {
+        menu.append(&PredefinedMenuItem::separator(&app).map_err(e)?).map_err(e)?;
+    }
+    menu.append(&MenuItem::with_id(&app, "show", "Открыть лаунчер", true, None::<&str>).map_err(e)?).map_err(e)?;
+    menu.append(&MenuItem::with_id(&app, "quit", "Выход", true, None::<&str>).map_err(e)?).map_err(e)?;
+    tray.set_menu(Some(menu)).map_err(e)?;
+    let tip: String = tip.chars().take(120).collect();
+    tray.set_tooltip(Some(if tip.is_empty() { "arz-wiki launcher".to_string() } else { tip })).map_err(e)
+}
+
+/// Уведомление Windows, по щелчку открывает страницу arz-wiki.com или нужный раздел лаунчера.
+#[tauri::command]
+fn notify_open(app: AppHandle, title: String, body: String, url: String, tab: String) -> Result<(), String> {
+    if !url.is_empty() && !url.starts_with("https://arz-wiki.com/") {
+        return Err("Уведомление может открыть только страницу arz-wiki.com".into());
+    }
+    if std::env::var_os("ARZ_LAUNCHER_MUTE").is_some() {
+        eprintln!("уведомление (без показа): {title} | {body} | {url}{tab}");
+        return Ok(());
+    }
+    let app2 = app.clone();
+    tauri_winrt_notification::Toast::new(APP_ID)
+        .title(&title)
+        .text1(&body)
+        .on_activated(move |_| {
+            if url.is_empty() {
+                show_main(&app2);
+                let _ = app2.emit("notify-tab", tab.clone());
+            } else {
+                use tauri_plugin_opener::OpenerExt;
+                let _ = app2.opener().open_url(url.clone(), None::<&str>);
+            }
+            Ok(())
+        })
+        .show()
+        .map_err(|e| e.to_string())
+}
+
 // ---------- баннер ----------
 #[tauri::command]
 async fn get_banners(net: State<'_, Net>, ads: State<'_, AdUrls>) -> Result<Vec<news::Banner>, String> {
@@ -799,13 +929,19 @@ async fn build_import(app: AppHandle, st: State<'_, SettingsState>, cs: State<'_
         let (dir, fresh) = target?;
         let d = std::path::PathBuf::from(&dir);
         let fresh2 = fresh.clone();
+        let title = format!("Установка «{}»", info.meta.name);
         tokio::task::spawn_blocking(move || -> Result<(), String> {
             if let Some((_, f)) = &fresh2 {
                 let emit = |done: u64, total: u64, _: &str| { let _ = app2.emit("xfer-progress", ("copy", done, total)); };
                 extras::copy_build(Path::new(f.dir.trim()), &d, &cancel, &emit)?;
             }
             let emit = |done: u64, total: u64| { let _ = app2.emit("xfer-progress", ("unpack", done, total)); };
-            let r = mods::import_unpack(&file, &d, &cancel, &emit);
+            // ставим поверх своей сборки: заменённые файлы уходят в точку отката, чтобы можно было вернуть как было
+            let mut snap = fresh2.is_none().then(|| care::SnapWriter::new(&d, &title, sessions::now_ms()));
+            let r = mods::import_unpack(&file, &d, &cancel, &emit, snap.as_mut());
+            if let Some(s) = snap {
+                let _ = s.finish();
+            }
             if r.is_err() && fresh2.is_some() {
                 let _ = std::fs::remove_dir_all(&d); // своя новая папка: не оставляем полусборку
             }
@@ -1252,6 +1388,10 @@ pub fn run() {
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "show" => show_main(app),
                     "quit" => app.exit(0),
+                    id if id.starts_with("srv:") => {
+                        show_main(app);
+                        let _ = app.emit("tray-server", id[4..].parse::<u32>().unwrap_or(0));
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, ev| {
@@ -1328,6 +1468,16 @@ pub fn run() {
             get_banners,
             open_ad,
             payday_notify_set,
+            build_snaps,
+            build_restore,
+            build_compare,
+            junk_scan,
+            junk_clean,
+            game_cfg_get,
+            game_cfg_set,
+            get_sessions,
+            tray_set,
+            notify_open,
             start_tab
         ])
         .run(tauri::generate_context!())

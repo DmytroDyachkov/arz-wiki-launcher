@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Кеш браузера игры копировать незачем — он создаётся заново.
 fn copy_skip(rel: &Path) -> bool {
     let r = rel.to_string_lossy().replace('\\', "/").to_lowercase();
-    r == "cef/cache" || r.starts_with("cef/cache/")
+    r == "cef/cache" || r.starts_with("cef/cache/") || r == crate::care::BACKUP_DIR || r.starts_with("_arzwiki_backup/")
 }
 
 fn list_files(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, u64)>) -> Result<(), String> {

@@ -121,6 +121,7 @@ $$('.tab').forEach((b) => b.addEventListener('click', () => {
 function drawer(open) {
   $('#drawer').classList.toggle('open', open);
   $('#drawer-veil').hidden = !open;
+  if (open) loadGameCfg();
 }
 document.addEventListener('click', (e) => {
   const d = e.target.closest('[data-drawer]');
@@ -157,7 +158,9 @@ async function loadSettings() {
   $('#ui-saver').checked = !!s.opts.saver;
   // настройки перенесли с другого ПК или поменяли снаружи — приводим окно в соответствие
   if (!!s.opts.saver !== SAVER) { localStorage.setItem('arzSaver', s.opts.saver ? '1' : '0'); location.reload(); }
-  $('#ui-promo').checked = ui.get('promoNotify', false);
+  $('#ui-promo').checked = ui.get('promoNotify', true);
+  $('#ui-scrnotify').checked = ui.get('scriptNotify', true);
+  $('#ui-srvup').checked = ui.get('srvUpNotify', true);
   drawFoot();
   renderBuilds();
   $('#mini-nick').value = s.nick || '';
@@ -276,6 +279,7 @@ function showServers(r) {
       state.selected = r.servers.find((s) => s.number === state.selected.number) || state.selected;
     }
     renderServers(); renderSelected(); fillServerSelect(); renderMini(); renderAccounts();
+    promoNotify(); srvWatch(); renderEvents();
 }
 
 // ---------- логотипы серверов и акции ----------
@@ -291,7 +295,7 @@ function promosOf(x) {
 }
 const promoHtml = (x) => promosOf(x).map((p) => `<span class="promo-tag ${p.cls}" title="${esc(p.h)}">${esc(p.t)}</span>`).join('');
 function renderPromos() {
-  if (SAVER) { $('#promos').innerHTML = ''; $('#chip-promo').hidden = true; $('#payday-x').hidden = true; return; } // старые данные об акциях только запутают
+  if (SAVER) { state.promoList = []; $('#promos').innerHTML = ''; $('#chip-promo').hidden = true; $('#payday-x').hidden = true; return; } // старые данные об акциях только запутают
   const by = {};
   state.servers.forEach((s) => promosOf(s).forEach((p) => { (by[p.k] = by[p.k] || { ...p, n: [] }).n.push(s); }));
   // общий множитель проекта, если по серверам он не указан
@@ -299,6 +303,7 @@ function renderPromos() {
   promosOf({ experience: o.experience, donate: o.donate }).forEach((p) => { if (!by[p.k]) by[p.k] = { ...p, n: state.servers }; });
   const list = Object.values(by), all = state.servers.length;
   const where = (p) => (p.n.length === all ? 'на всех серверах' : p.n.length <= 2 ? p.n.map((s) => s.name).join(', ') : `серверов: ${p.n.length}`);
+  state.promoList = list.map((p) => ({ ...p, where: where(p) }));
   $('#promos').innerHTML = list.map((p) => `<button class="promo-tag big ${p.cls}" data-promo title="${esc(p.h)}">${esc(p.t)} · ${esc(where(p))}</button>`).join('');
   const any = state.servers.some((s) => promosOf(s).length);
   $('#chip-promo').hidden = !any;
@@ -306,14 +311,6 @@ function renderPromos() {
   const sel = state.selected && promosOf(state.selected).find((p) => p.cls === 'pd');
   $('#payday-x').hidden = !sel;
   if (sel) $('#payday-x').textContent = sel.t.split(' ')[0];
-  // уведомление Windows о множителе на выбранном сервере — раз в день на акцию
-  if (sel && ui.get('promoNotify', false)) {
-    const k = 'arzPdX.' + state.selected.number, v = sel.k + dayKey();
-    if (localStorage.getItem(k) !== v) {
-      localStorage.setItem(k, v);
-      invoke('win_notify', { title: `${sel.t} на ${state.selected.name}`, body: 'Акция идёт прямо сейчас — самое время зайти в игру.' }).catch(() => {});
-    }
-  }
   // уведомляем только о новых акциях
   const key = list.map((p) => p.k).sort().join(','), was = localStorage.getItem('arzPromo') || '';
   if (key !== was) {
@@ -388,7 +385,7 @@ $('#srv-list').addEventListener('click', (e) => {
   const s = state.settings;
   const fav = e.target.closest('[data-fav]'), pin = e.target.closest('[data-pin]');
   const toggle = (arr, n) => (arr.includes(n) ? arr.splice(arr.indexOf(n), 1) : arr.push(n));
-  if (fav) { toggle(s.favorites, +fav.dataset.fav); saveSettings(); renderServers(); return; }
+  if (fav) { toggle(s.favorites, +fav.dataset.fav); saveSettings(); renderServers(); srvWatch(); return; }
   if (pin) { toggle(s.pinned, +pin.dataset.pin); saveSettings(); renderServers(); return; }
   const li = e.target.closest('.srv');
   if (!li) return;
@@ -722,7 +719,7 @@ function renderBuilds() {
   $('#acc-build').innerHTML = '<option value="">Не менять</option>' + l.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
   $('#acc-build').value = l.some((b) => b.id === ab) ? ab : '';
   $('#build-list').innerHTML = l.length ? l.map((b) => `
-    <li class="acc">
+    <li class="acc" data-b-row="${esc(b.id)}">
       ${buildIc(b)}
       <div class="acc-info"><b>${esc(b.name)}${act && act.id === b.id ? ' <span class="news-tag new">активна</span>' : ''}</b><span class="muted small" title="${esc(b.dir)}">${b.parent ? `форк от «${esc(b.parent)}» · ` : ''}${esc(b.dir)}</span></div>
       ${act && act.id === b.id ? '' : `<button class="btn btn-accent" data-b-use="${esc(b.id)}">Выбрать</button>`}
@@ -733,12 +730,15 @@ function renderBuilds() {
       <button class="btn" data-b-del="${esc(b.id)}" title="Убрать из списка. Файлы игры останутся на диске">✕</button>
       ${b.note ? `<div class="acc-note">${esc(b.note)}</div>` : ''}
     </li>`).join('') : '<li class="acc-empty"><b>＋</b>Сборок пока нет.<br>Добавьте папку с игрой или скачайте игру с нуля.</li>';
+  $('#build-cmp').hidden = l.length < 2;
+  loadSnaps();
 }
 // Разделы вкладки «Сборки»
 function buildPane(name) {
   $$('#bp-tabs .chip').forEach((c) => c.classList.toggle('active', c.dataset.bp === name));
   $$('#page-files .bp').forEach((p) => { p.hidden = p.id !== 'bp-' + name; });
   if (name === 'cat' && !catLoaded) loadCatalog();
+  if (name === 'junk') junkInit();
   $('.content').scrollTop = 0;
 }
 document.querySelector('.tab[data-tab="files"]').addEventListener('click', (e) => { if (e.isTrusted && !$('#builds-new').hidden) buildPane('scr'); });
@@ -901,11 +901,12 @@ $('#all-dl').addEventListener('click', async () => {
 
 // Скрипты moonloader: сверяем версии с каталогом arz-wiki.com
 const SCR = { update: ['есть новее', 'upd'], ok: ['актуальна', 'ok'], noversion: ['сравните сами', 'unk'] };
-async function checkScripts(manual) {
+async function checkScripts(manual, force = false) {
   const st = $('#scr-status');
   if (manual) { $('#scr-check').disabled = true; setStatus(st, 'Загружаю каталог скриптов arz-wiki.com и читаю папки moonloader…'); }
   try {
-    const res = await invoke('check_scripts', { force: false });
+    const res = await invoke('check_scripts', { force });
+    scriptNotify(res);
     let upd = 0, found = 0;
     $('#scr-out').innerHTML = res.map((r) => {
       const b = state.settings.builds.find((x) => sameDir(x.dir, r.dir)) || { name: r.dir };
@@ -1084,6 +1085,14 @@ $('#shots-reload').addEventListener('click', () => { loadShots(); });
 
 // ---------- что нового ----------
 const CHANGELOG = [
+  ['0.7.0', ['Уведомление Windows о новой версии скрипта. Щелчок открывает страницу скрипта на arz-wiki.com. Сам лаунчер скрипты не обновляет.',
+    'Блок «Акции и события» на главной: x2 и x4, новые серверы и новости об ивентах и обновлениях. Уведомления об акциях теперь приходят и по избранным серверам.',
+    'Откат сборки. Перед установкой модов поверх сборки лаунчер сохраняет заменяемые файлы, кнопка «Вернуть как было» возвращает всё назад.',
+    'Сравнение двух сборок: какими модами и скриптами они отличаются.',
+    'Настройки игры без запуска: лимит FPS, чат, дальность прорисовки. Они в «Настройках».',
+    'Очистка мусора в сборке с показом, сколько места освободится: «Сборки» → «Очистка».',
+    'Статистика: сколько наиграно по дням, аккаунтам, серверам и сборкам. Вкладка «Аккаунты».',
+    'Избранные серверы с онлайном в меню значка у часов и уведомление, когда избранный сервер поднялся.']],
   ['0.6.5', ['Цифра на вкладке «Сборки» теперь понятна: это число скриптов с новой версией. Она продублирована на разделе «Скрипты», а нажатие на вкладку сразу открывает этот раздел.', 'Список сборок и кнопки добавления новой сборки разнесены по отдельным карточкам.', 'Каталог сборок: появился общий список, куда сборку можно добавить без своего репозитория, карточки с превью, размером и метками.', 'Лаунчер ставит обычные zip-архивы с модами, а не только .arzbuild: кнопкой «Импорт из файла» и из каталога. Файлы клиента Аризоны из таких архивов не берёт.']],
   ['0.6.4', ['Вкладка «Сборки» стала проще: четыре раздела вместо одной длинной страницы — «Мои сборки», «Каталог», «Обновление» и «Скрипты». Формы добавления и установки открываются только когда нужны.', 'Исправлено: во время обновления игры кнопку «Обновить» можно было нажать повторно.', 'При обновлении лаунчера видно, сколько весит новая версия, сколько уже скачано, скорость и сколько осталось.']],
   ['0.6.3', ['«Поделиться» сборкой: моды сохраняются в один файл .arzbuild, друг ставит его кнопкой «Импорт из файла» — игра при этом берётся с CDN Аризоны.', 'Каталог сборок игроков во вкладке «Сборки»: установка в пару кликов. Сборки никто не проверяет, перед установкой лаунчер покажет, какие программы внутри.', 'Разбор вылетов во вкладке «Инструменты»: что упало, какой скрипт или мод виноват и что сделать. Там же журнал MoonLoader и выключатели сторонних .asi.']],
@@ -1126,7 +1135,7 @@ async function autoWhatsNew() {
 }
 $('#ui-promo').addEventListener('change', (e) => {
   ui.set('promoNotify', e.target.checked);
-  if (e.target.checked) toast('pdx', 'ok', 'Уведомления об акциях включены', 'Windows сообщит, когда на выбранном сервере начнётся x2 или x4 PayDay.', null, 5000);
+  if (e.target.checked) toast('pdx', 'ok', 'Уведомления об акциях включены', 'Windows сообщит об x2 и x4 на выбранном и избранных серверах и о новых ивентах.', null, 5000);
 });
 
 // ---------- рекламный баннер ----------
@@ -1213,6 +1222,7 @@ async function loadFeed() {
   }
   if (!f.news.length) f.news = f.posts;
   state.feed = f;
+  renderEvents(); if (f.news.length && !SAVER) eventNotify(f.news);
   const date = (d) => (d ? new Date(d).toLocaleDateString('ru') : '');
   $('#news-grid').innerHTML = f.news.length
     ? f.news.slice(0, 12).map((n) => `<div class="news-card" data-url="${esc(n.url)}">
@@ -1575,7 +1585,7 @@ async function loadOfficial() {
     $('#hero-title').textContent = top.title;
     $('#hero-desc').textContent = top.description;
   }
-  if (state.servers.length) renderPromos();
+  if (state.servers.length) { renderPromos(); renderEvents(); }
   $('#off-grid').innerHTML = o.news.length
     ? o.news.map((n, i) => `<div class="off" data-url="${esc(n.url)}" title="Открыть новость на arizona-rp.com">
         ${n.image ? `<img src="${esc(n.image)}" alt="" loading="lazy">` : ''}
@@ -1771,7 +1781,7 @@ async function importSettings(path) {
 }
 
 // ---------- вылеты и ошибки скриптов ----------
-const fmtSize = (b) => (b >= 1073741824 ? fmtGB(b) : fmtMB(b));
+const fmtSize = (b) => (b >= 1073741824 ? fmtGB(b) : b > 0 && b < 104858 ? Math.max(1, Math.round(b / 1024)) + ' КБ' : fmtMB(b));
 const when = (ms) => (ms ? `${new Date(ms).toLocaleDateString('ru')} ${clock(ms)}` : '');
 let trLast = null;
 async function runTroubles(scroll = false) {
@@ -1913,12 +1923,12 @@ async function importDialog(path, from = '', cat = null) {
   $('#xf-imp').onclick = async () => {
     const into = $('input[name="xf-mode"]:checked').value === 'into';
     const base = $('#xf-base').value;
-    if (into && !await ask(`Поставить моды поверх сборки «${bl.find((b) => b.id === base)?.name}»? Совпадающие файлы заменятся, отменить это нельзя.`, 'Поставить')) return;
+    if (into && !await ask(`Поставить моды поверх сборки «${bl.find((b) => b.id === base)?.name}»? Совпадающие файлы заменятся. Старые файлы лаунчер сохранит: установку можно будет откатить кнопкой «Вернуть как было».`, 'Поставить')) return;
     $('#xf-imp').disabled = true; $('#xf-stop').hidden = false; xferOn = true;
     try {
       const s = await invoke('build_import', { path, base, name: $('#xf-name').value, into: into ? base : null });
       state.settings.builds = s.builds; renderBuilds();
-      setStatus($('#xfer-status'), into ? 'Моды поставлены.' : 'Готово: новая сборка появилась в списке. Выберите её, чтобы играть.', 'ok');
+      setStatus($('#xfer-status'), into ? 'Моды поставлены. Если что-то сломалось, в списке сборок есть кнопка «Вернуть как было».' : 'Готово: новая сборка появилась в списке. Выберите её, чтобы играть.', 'ok');
       $('#xfer-bar').style.width = '100%';
       toast('xfer', 'ok', `Сборка «${m.name}» установлена`, into ? 'Моды поставлены поверх сборки.' : 'Она в списке «Мои сборки».', null, 8000);
     } catch (e) { setStatus($('#xfer-status'), String(e), 'err'); $('#xf-imp').disabled = false; }
@@ -1967,3 +1977,279 @@ $('#cat-grid').addEventListener('click', async (e) => {
   catch (err) { setStatus($('#xfer-status'), String(err), 'err'); }
   btn.disabled = false;
 });
+
+// ====================== 0.7.0: уведомления, события, откат, сравнение, очистка, настройки игры, статистика ======================
+// Уведомление Windows. С url — щелчок открывает страницу arz-wiki.com, с tab — раздел лаунчера.
+function winNote(title, body, url = '', tab = '') {
+  const ok = url.startsWith('https://arz-wiki.com/');
+  return invoke('notify_open', { title: String(title).slice(0, 120), body: String(body).slice(0, 240), url: ok ? url : '', tab: ok ? '' : tab }).catch((e) => console.warn('notify', e));
+}
+// Игрок не смотрит в лаунчер: окно свёрнуто, в трее или за другим окном
+function away() { return document.hidden || !document.hasFocus(); }
+const readJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+
+// ---------- новая версия скрипта ----------
+function scriptNotify(res) {
+  if (SAVER) return;
+  const seen = readJson('arzScrNoted', {}), now = {}, fresh = [];
+  res.forEach((r) => r.scripts.filter((s) => s.status === 'update' && s.url).forEach((s) => {
+    now[s.url] = s.site;
+    if (seen[s.url] !== s.site && !fresh.some((x) => x.url === s.url)) fresh.push(s);
+  }));
+  localStorage.setItem('arzScrNoted', JSON.stringify(now));
+  if (!fresh.length || !ui.get('scriptNotify', true) || !away()) return; // когда окно на виду, хватает уведомления внутри лаунчера
+  const nm = (s) => s.title || s.name || s.file;
+  if (fresh.length === 1) winNote(`Новая версия скрипта: ${nm(fresh[0])} ${fresh[0].site}`, `У вас ${fresh[0].local || 'старая версия'}. Нажмите, чтобы открыть страницу скрипта на arz-wiki.com.`, fresh[0].url, 'scripts');
+  else winNote(`Новые версии скриптов: ${fresh.length}`, fresh.slice(0, 4).map(nm).join(', ') + '. Нажмите, чтобы открыть список.', '', 'scripts');
+}
+
+// ---------- акции на выбранном и избранных серверах ----------
+function promoNotify() {
+  if (SAVER || !ui.get('promoNotify', true)) return;
+  const watch = new Set(state.settings.favorites);
+  if (state.selected) watch.add(state.selected.number);
+  const cur = {};
+  state.servers.filter((s) => watch.has(s.number)).forEach((s) => promosOf(s).forEach((p) => { (cur[p.t] = cur[p.t] || []).push([`${p.k}:${s.number}`, s.name]); }));
+  let was = readJson('arzPromoDay', {});
+  if (was.day !== dayKey()) was = { day: dayKey(), k: [] };
+  const fresh = Object.entries(cur).map(([t, l]) => [t, l.filter(([k]) => !was.k.includes(k))]).filter((x) => x[1].length);
+  if (!fresh.length) return;
+  fresh.forEach(([, l]) => l.forEach(([k]) => was.k.push(k)));
+  localStorage.setItem('arzPromoDay', JSON.stringify(was));
+  const text = fresh.map(([t, l]) => `${t}: ${l.slice(0, 3).map((x) => x[1]).join(', ')}${l.length > 3 ? ` и ещё ${l.length - 3}` : ''}`).join(' · ');
+  winNote('Акция на ваших серверах', `${text}. Нажмите, чтобы открыть список серверов.`, '', 'servers');
+}
+
+// ---------- события: акции, новые серверы и новости сайта одним списком ----------
+const isEvent = (n) => /ивент|обновлен|акци/i.test(n.tag || '') && n.url;
+function renderEvents() {
+  const rows = [];
+  if (!SAVER) {
+    (state.promoList || []).forEach((p) => rows.push(`<li><span class="promo-tag ${p.cls}">${esc(p.t)}</span><span class="ev-t">${esc(p.where)}</span><button class="btn" data-promo>Серверы</button></li>`));
+    state.servers.filter((s) => s.recommended).slice(0, 2).forEach((s) => rows.push(`<li><span class="news-tag new">новый</span><span class="ev-t">Сервер ${esc(s.name)} · онлайн ${s.online.toLocaleString('ru')}</span><button class="btn" data-ev-srv="${s.number}">Выбрать</button></li>`));
+  }
+  ((state.feed && state.feed.news) || []).filter(isEvent).slice(0, 3).forEach((n) => rows.push(`<li data-url="${esc(n.url)}"><span class="news-tag">${esc(n.tag)}</span><span class="ev-t">${esc(n.title)}</span><span class="muted small">${n.date ? new Date(n.date).toLocaleDateString('ru') : ''}</span><button class="btn">Читать ↗</button></li>`));
+  $('#home-events').hidden = !rows.length;
+  $('#ev-list').innerHTML = rows.slice(0, 6).join('');
+}
+function pickServer(n) {
+  const s = state.servers.find((x) => x.number === n);
+  if (!s) return false;
+  state.selected = s; state.settings.last_server = n; saveSettings();
+  renderServers(); renderSelected(); renderMini();
+  return true;
+}
+$('#ev-list').addEventListener('click', (e) => { const b = e.target.closest('[data-ev-srv]'); if (b && pickServer(+b.dataset.evSrv)) toast('ev', 'ok', `Выбран сервер ${state.selected.name}`, '', null, 4000); });
+// Новый ивент или обновление на сайте: один раз на новость
+function eventNotify(news) {
+  const ev = news.filter(isEvent), id = (n) => n.id || n.url;
+  const raw = localStorage.getItem('arzEvSeen'), seen = raw ? readJson('arzEvSeen', []) : null;
+  localStorage.setItem('arzEvSeen', JSON.stringify([...new Set([...(seen || []), ...ev.map(id)])].slice(-200)));
+  if (!seen || !ui.get('promoNotify', true)) return; // первый запуск: только запоминаем, что уже было
+  const n = ev.find((x) => !seen.includes(id(x)));
+  if (!n) return;
+  if (away()) winNote(`${n.tag}: ${n.title}`, 'Нажмите, чтобы прочитать на arz-wiki.com.', n.url, 'news');
+  else toast('event', 'promo', `${n.tag}: ${n.title}`, 'Новость на arz-wiki.com', { label: 'Читать', run: () => openUrl(n.url) }, 12000);
+}
+
+// ---------- избранные серверы: меню у часов и «сервер поднялся» ----------
+const srvZero = new Map();
+let trayKey = null;
+function srvWatch() {
+  if (SAVER) return;
+  const fav = new Set(state.settings.favorites), mine = state.servers.filter((s) => fav.has(s.number));
+  const up = [];
+  mine.forEach((s) => {
+    if (s.online > 0) { if ((srvZero.get(s.number) || 0) >= 2) up.push(s); srvZero.delete(s.number); }
+    else srvZero.set(s.number, (srvZero.get(s.number) || 0) + 1); // два опроса подряд без игроков — сервер лежит
+  });
+  if (up.length && ui.get('srvUpNotify', true)) {
+    winNote(up.length === 1 ? `Сервер ${up[0].name} снова работает` : `Серверы снова работают: ${up.map((s) => s.name).join(', ')}`,
+      up.length === 1 ? `Онлайн ${up[0].online}. Можно заходить.` : 'Можно заходить.', '', 'servers');
+  }
+  const items = mine.slice(0, 10).map((s) => [s.number, `${s.name}  ·  ${s.online > 0 ? s.online.toLocaleString('ru') + ' онлайн' : 'не отвечает'}`]);
+  const key = JSON.stringify(items);
+  if (key === trayKey) return;
+  trayKey = key;
+  invoke('tray_set', { items, tip: mine.length ? 'arz-wiki launcher\n' + mine.slice(0, 3).map((s) => `${s.name}: ${s.online}`).join('\n') : '' }).catch(() => {});
+}
+if (T) {
+  T.event.listen('tray-server', ({ payload: n }) => { if (pickServer(n)) document.querySelector('.tab[data-tab="home"]').click(); });
+  T.event.listen('notify-tab', ({ payload: t }) => {
+    if (t === 'scripts') { document.querySelector('.tab[data-tab="files"]').click(); buildPane('scr'); }
+    else { const b = t && document.querySelector(`.tab[data-tab="${t}"]`); if (b) b.click(); }
+  });
+}
+$('#ui-scrnotify').addEventListener('change', (e) => ui.set('scriptNotify', e.target.checked));
+$('#ui-srvup').addEventListener('change', (e) => ui.set('srvUpNotify', e.target.checked));
+
+// ---------- точки отката ----------
+async function loadSnaps() {
+  for (const b of state.settings.builds || []) {
+    let l = [];
+    try { l = await invoke('build_snaps', { id: b.id }); } catch { /* папки нет на диске */ }
+    const li = [...document.querySelectorAll('#build-list [data-b-row]')].find((x) => x.dataset.bRow === b.id);
+    if (!li) continue;
+    li.querySelector('.snap-row')?.remove();
+    if (!l.length) continue;
+    const s = l[0];
+    li.insertAdjacentHTML('beforeend', `<div class="snap-row"><span><b>Точка отката:</b> ${esc(s.title)} · ${when(s.time)} · заменено файлов ${s.replaced}, добавлено ${s.added} · ${fmtSize(s.size)}${l.length > 1 ? ` · более старых точек: ${l.length - 1}` : ''}</span>
+      <button class="btn" data-b-undo="${esc(b.id)}" data-snap="${esc(s.id)}" title="Убрать файлы, которые добавила эта установка, и вернуть заменённые">Вернуть как было</button></div>`);
+  }
+}
+$('#build-list').addEventListener('click', async (e) => {
+  const u = e.target.closest('[data-b-undo]');
+  if (!u) return;
+  if (!await ask('Вернуть сборку к виду до этой установки? Файлы, которые она добавила, удалятся, а заменённые вернутся на место.', 'Вернуть')) return;
+  u.disabled = true;
+  try {
+    const [back, gone] = await invoke('build_restore', { id: u.dataset.bUndo, snap: u.dataset.snap });
+    toast('undo', 'ok', 'Сборка возвращена как была', `Вернул файлов: ${back}, убрал добавленных: ${gone}.`, null, 8000);
+    checkScripts(false);
+  } catch (err) { toast('undo', 'err', 'Откат не получился', String(err)); }
+  loadSnaps();
+});
+
+// ---------- сравнение двух сборок ----------
+function compareDialog() {
+  const bl = state.settings.builds || [], act = activeBuild();
+  const a0 = (act || bl[0]).id, b0 = (bl.find((x) => x.id !== a0) || bl[0]).id;
+  const opts = (sel) => bl.map((b) => `<option value="${esc(b.id)}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
+  modal('Сравнение сборок', `<div class="xfer">
+    <div class="row gap"><label class="field grow"><span>Первая</span><select id="cmp-a" class="input">${opts(a0)}</select></label>
+      <label class="field grow"><span>Вторая</span><select id="cmp-b" class="input">${opts(b0)}</select></label></div>
+    <div id="cmp-out"></div><div class="status" id="cmp-status"></div></div>`);
+  const cell = (has, size, ver) => (!has ? '<span class="scr-ver cmp-no">нет</span>' : `<span class="scr-ver">${ver ? 'версия ' + esc(ver) : fmtSize(size)}</span>`);
+  const run = async () => {
+    const a = $('#cmp-a').value, b = $('#cmp-b').value, st = $('#cmp-status');
+    if (a === b) { $('#cmp-out').innerHTML = ''; setStatus(st, 'Выберите две разные сборки.'); return; }
+    setStatus(st, 'Читаю папки сборок…');
+    try {
+      const d = await invoke('build_compare', { a, b });
+      if (!$('#cmp-a') || $('#cmp-a').value !== a || $('#cmp-b').value !== b) return;
+      const name = (id) => esc(bl.find((x) => x.id === id).name);
+      $('#cmp-out').innerHTML = d.rows.length ? `<ul class="scr-list cmp-list"><li class="cmp-head"><span class="scr-name">Мод или скрипт</span><span class="scr-ver">${name(a)}</span><span class="scr-ver">${name(b)}</span></li>
+        ${d.rows.map((r) => `<li class="cmp-${r.kind}"><span class="scr-name" title="${esc(r.rel)}">${esc(r.rel)}</span>${cell(r.kind !== 'b', r.size_a, r.ver_a)}${cell(r.kind !== 'a', r.size_b, r.ver_b)}</li>`).join('')}</ul>` : '';
+      setStatus(st, `${d.rows.length ? `Отличий: ${d.rows.length}` : 'Отличий нет'}, одинаковых модов и скриптов: ${d.same}. Сравниваю .asi в папке игры, CLEO, Lua-скрипты moonloader, SAMPFUNCS и папки modloader.`, d.rows.length ? '' : 'ok');
+    } catch (e) { setStatus(st, String(e), 'err'); }
+  };
+  $('#cmp-a').onchange = run; $('#cmp-b').onchange = run;
+  run();
+}
+$('#build-cmp').addEventListener('click', compareDialog);
+
+// ---------- очистка мусора ----------
+function junkInit() {
+  const bl = state.settings.builds || [], act = activeBuild(), sel = $('#junk-build'), was = sel.value;
+  sel.innerHTML = bl.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
+  sel.value = bl.some((b) => b.id === was) ? was : (act || bl[0] || {}).id || '';
+  $('#junk-scan').disabled = !bl.length;
+  if (!bl.length) setStatus($('#junk-status'), 'Сначала добавьте сборку.');
+}
+function junkTotal() {
+  const on = $$('#junk-list [data-junk]:checked'), sum = on.reduce((a, c) => a + +c.dataset.size, 0);
+  $('#junk-clean').disabled = !on.length;
+  $('#junk-clean').textContent = on.length ? `Очистить выбранное — ${fmtSize(sum)}` : 'Очистить выбранное';
+}
+async function junkScan() {
+  const id = $('#junk-build').value, st = $('#junk-status');
+  if (!id) return;
+  setStatus(st, 'Считаю…'); $('#junk-scan').disabled = true;
+  try {
+    const l = await invoke('junk_scan', { id });
+    $('#junk-list').innerHTML = l.map((j) => `<label class="opt${j.size ? '' : ' is-empty'}"><span class="switch"><input type="checkbox" data-junk="${esc(j.key)}" data-size="${j.size}" ${j.on && j.size ? 'checked' : ''} ${j.size ? '' : 'disabled'}><span></span></span>
+      <span class="opt-label">${esc(j.title)} — <b>${j.size ? fmtSize(j.size) : 'пусто'}</b>${j.files ? ` <span class="muted small">файлов: ${j.files}</span>` : ''}<div class="opt-key">${esc(j.hint)}</div></span></label>`).join('');
+    const all = l.reduce((a, j) => a + j.size, 0);
+    setStatus(st, all ? `Всего можно освободить ${fmtSize(all)}. Моды, скрипты, настройки и скриншоты лаунчер не трогает.` : 'Мусора не нашлось.', all ? '' : 'ok');
+    junkTotal();
+  } catch (e) { setStatus(st, String(e), 'err'); }
+  $('#junk-scan').disabled = false;
+}
+$('#junk-scan').addEventListener('click', junkScan);
+$('#junk-build').addEventListener('change', () => { $('#junk-list').innerHTML = ''; junkTotal(); junkScan(); });
+$('#junk-list').addEventListener('change', junkTotal);
+$('#junk-clean').addEventListener('click', async () => {
+  const keys = $$('#junk-list [data-junk]:checked').map((c) => c.dataset.junk);
+  if (keys.includes('backup') && !await ask('Удалить точки отката? После этого вернуть сборку «как было» не получится.', 'Удалить')) return;
+  $('#junk-clean').disabled = true;
+  try {
+    const [n, b] = await invoke('junk_clean', { id: $('#junk-build').value, keys });
+    toast('junk', 'ok', `Освобождено ${fmtSize(b)}`, `Удалено файлов: ${n}.`, null, 8000);
+    await junkScan(); loadSnaps();
+  } catch (e) { setStatus($('#junk-status'), String(e), 'err'); junkTotal(); }
+});
+
+// ---------- настройки игры без запуска ----------
+let gcWas = null;
+const GC_SEL = { fpslimit: '#gc-fps', pagesize: '#gc-page', fontsize: '#gc-font' }, GC_SW = { timestamp: '#gc-time', disableheadmove: '#gc-head', multicore: '#gc-multi' };
+function gcShow(c) {
+  gcWas = c;
+  for (const [k, sel] of Object.entries(GC_SEL)) {
+    const el = $(sel), v = c.values[k];
+    el.querySelectorAll('[data-own]').forEach((o) => o.remove());
+    if (v != null && ![...el.options].some((o) => o.value === String(v))) el.insertAdjacentHTML('beforeend', `<option value="${v}" data-own>${v}</option>`);
+    el.value = v == null ? '' : String(v);
+    el.disabled = !c.found;
+  }
+  for (const [k, sel] of Object.entries(GC_SW)) { $(sel).checked = !!c.values[k]; $(sel).disabled = !c.found; }
+  const dr = $('#gc-draw');
+  dr.disabled = c.draw == null; dr.value = c.draw ?? 0;
+  $('#gc-draw-v').textContent = c.draw == null ? 'меняется в меню игры' : c.draw + '%';
+  $('#gc-save').disabled = !c.found && c.draw == null;
+  if (!c.found) setStatus($('#gc-status'), 'Файл настроек появится после первого запуска игры: запустите её один раз и закройте.');
+}
+async function loadGameCfg() {
+  try { gcShow(await invoke('game_cfg_get')); if (gcWas.found) setStatus($('#gc-status'), ''); } catch (e) { setStatus($('#gc-status'), String(e), 'err'); }
+}
+$('#gc-draw').addEventListener('input', (e) => { $('#gc-draw-v').textContent = e.target.value + '%'; });
+$('#gc-save').addEventListener('click', async () => {
+  if (!gcWas) return;
+  const values = {};
+  for (const [k, sel] of Object.entries(GC_SEL)) { const v = $(sel).value; if (v !== '' && +v !== gcWas.values[k]) values[k] = +v; }
+  for (const [k, sel] of Object.entries(GC_SW)) { const v = $(sel).checked ? 1 : 0; if (v !== (gcWas.values[k] || 0)) values[k] = v; }
+  const d = +$('#gc-draw').value, draw = gcWas.draw != null && d !== gcWas.draw ? d : null;
+  if (!Object.keys(values).length && draw == null) { setStatus($('#gc-status'), 'Ничего не изменилось.'); return; }
+  try { gcShow(await invoke('game_cfg_set', { values, draw })); setStatus($('#gc-status'), 'Записано. Настройки подхватятся при следующем запуске игры.', 'ok'); }
+  catch (e) { setStatus($('#gc-status'), String(e), 'err'); }
+});
+
+// ---------- статистика игры ----------
+const fmtDur = (ms) => { const m = Math.round(ms / 60000), h = Math.floor(m / 60); return h ? `${h} ч ${m % 60} мин` : `${m} мин`; };
+let statDays = 7;
+async function drawStats() {
+  let all = [];
+  try { all = await invoke('get_sessions'); } catch { /* нет журнала */ }
+  const day0 = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const today = day0(Date.now()), from = statDays ? today - (statDays - 1) * 86400000 : 0;
+  const byDay = {}, by = { nick: {}, server: {}, build: {} };
+  let total = 0, runs = 0;
+  all.forEach((s) => {
+    const a = Math.max(s.start, from), b = Math.min(s.end, s.start + 86400000);
+    if (b <= a) return;
+    total += b - a; runs++;
+    for (const k of ['nick', 'server', 'build']) { const n = s[k] || 'не указано'; by[k][n] = (by[k][n] || 0) + (b - a); }
+    for (let t = a; t < b;) { const d = day0(t), nx = new Date(d); nx.setDate(nx.getDate() + 1); const e = Math.min(b, nx.getTime()); byDay[d] = (byDay[d] || 0) + (e - t); t = e; }
+  });
+  const out = $('#stat-out');
+  if (!runs) { out.innerHTML = '<div class="muted">За это время запусков не было. Статистика копится с того дня, когда вы начали запускать игру через этот лаунчер.</div>'; return; }
+  const n = statDays || 30, days = [];
+  for (let i = n - 1; i >= 0; i--) { const d = new Date(today); d.setDate(d.getDate() - i); days.push(d.getTime()); }
+  const max = Math.max(1, ...days.map((d) => byDay[d] || 0));
+  const top = (o) => Object.entries(o).sort((x, y) => y[1] - x[1]).slice(0, 6).map(([k, v]) => `<li><span class="scr-name">${esc(k)}</span><span class="scr-ver">${fmtDur(v)}</span></li>`).join('');
+  const played = Object.keys(byDay).length;
+  out.innerHTML = `<div class="stat-top"><div><b>${fmtDur(total)}</b><span>всего в игре</span></div><div><b>${runs}</b><span>запусков</span></div><div><b>${fmtDur(total / Math.max(1, played))}</b><span>в среднем за игровой день</span></div></div>
+    <div class="stat-bars">${days.map((d) => `<i class="${byDay[d] ? '' : 'zero'}" style="height:${Math.max(2, Math.round((byDay[d] || 0) / max * 100))}%" title="${new Date(d).toLocaleDateString('ru', { day: 'numeric', month: 'long' })}: ${byDay[d] ? fmtDur(byDay[d]) : 'не играли'}"></i>`).join('')}</div>
+    <div class="stat-days">${days.map((d, i) => `<span>${n <= 7 || i % 5 === 0 || i === n - 1 ? new Date(d).getDate() : ''}</span>`).join('')}</div>
+    ${statDays ? '' : '<div class="muted small">На графике последние 30 дней, числа выше — за всё время.</div>'}
+    <div class="stat-cols"><div><h4>Аккаунты</h4><ul class="scr-list">${top(by.nick)}</ul></div><div><h4>Серверы</h4><ul class="scr-list">${top(by.server)}</ul></div><div><h4>Сборки</h4><ul class="scr-list">${top(by.build)}</ul></div></div>`;
+}
+$('#stat-period').addEventListener('click', (e) => {
+  const c = e.target.closest('[data-sp]');
+  if (!c) return;
+  statDays = +c.dataset.sp;
+  $$('#stat-period .chip').forEach((x) => x.classList.toggle('active', x === c));
+  drawStats();
+});
+document.querySelector('.tab[data-tab="accounts"]').addEventListener('click', () => drawStats());
+setInterval(() => checkScripts(false, true), 6 * 3600000);
+setInterval(() => { if (!SAVER) loadFeed().catch(() => {}); }, 3600000);

@@ -297,7 +297,7 @@ pub struct Pick {
 fn export_skip(rel: &str, with_config: bool) -> bool {
     let l = rel.to_lowercase();
     let name = l.rsplit('/').next().unwrap_or(&l);
-    const DIRS: [&str; 5] = ["cef/cache/", "crashlog/", "azvoice/", "moonloader/.arz-wiki/", "userfiles/"];
+    const DIRS: [&str; 6] = ["cef/cache/", "crashlog/", "azvoice/", "moonloader/.arz-wiki/", "userfiles/", "_arzwiki_backup/"];
     DIRS.iter().any(|d| l.starts_with(d))
         || (!with_config && l.starts_with("moonloader/config/"))
         || [".log", ".dmp", ".arzpart", ".arzoff", ".tmp", ".stackdump", ".bak"].iter().any(|e| name.ends_with(e))
@@ -507,7 +507,8 @@ pub fn import_info(path: &Path) -> Result<ImportInfo, String> {
 }
 
 /// Распаковывает моды поверх папки игры. Только пути внутри папки; arzbuild.json не кладём.
-pub fn import_unpack(path: &Path, dir: &Path, cancel: &AtomicBool, emit: &dyn Fn(u64, u64)) -> Result<usize, String> {
+/// snap — точка отката: в неё уходят файлы сборки, которые архив заменяет.
+pub fn import_unpack(path: &Path, dir: &Path, cancel: &AtomicBool, emit: &dyn Fn(u64, u64), mut snap: Option<&mut crate::care::SnapWriter>) -> Result<usize, String> {
     let mut z = open_zip(path)?;
     let lay = layout(&mut z)?;
     let mut total = 0u64;
@@ -531,6 +532,9 @@ pub fn import_unpack(path: &Path, dir: &Path, cancel: &AtomicBool, emit: &dyn Fn
         }
         if let Some(d) = to.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        if let Some(s) = snap.as_deref_mut() {
+            s.before_write(&rel)?;
         }
         let mut out = std::fs::File::create(&to).map_err(|x| format!("{rel}: {x}"))?;
         loop {
