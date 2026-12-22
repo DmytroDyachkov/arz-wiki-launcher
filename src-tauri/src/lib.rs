@@ -1,5 +1,6 @@
 mod credentials;
 mod extras;
+mod install;
 mod launch;
 mod news;
 mod scripts;
@@ -603,6 +604,49 @@ async fn download_files(app: AppHandle, st: State<'_, SettingsState>, net: State
     updater::download(&emit, net.c()?, &base, &dir, &list, &paths).await
 }
 
+// ---------- вышло ли обновление игры ----------
+/// Метка версии списка файлов (ETag) на CDN и папки сборок, которые с ней уже сверены.
+/// Метку узнаём коротким запросом HEAD; полный список (200 КБ) качаем только когда она сменилась.
+struct GameSync { etag: Mutex<String>, synced: Mutex<std::collections::BTreeMap<String, String>>, path: std::path::PathBuf }
+
+#[derive(serde::Serialize)]
+struct GameUpdate {
+    files: usize,
+    bytes: u64,
+    paths: Vec<String>,
+}
+
+#[tauri::command]
+async fn game_update_check(st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, sync: State<'_, GameSync>, force: bool) -> Result<Option<GameUpdate>, String> {
+    let s = cur(&st);
+    let dir = s.game_dir.trim().to_string();
+    if dir.is_empty() || !Path::new(&dir).join("gta_sa.exe").exists() {
+        return Ok(None);
+    }
+    let base = updater::cdn_base(s.cdn, s.opt("test_branch"));
+    let r = net.c()?.head(format!("{base}/game.json")).timeout(std::time::Duration::from_secs(10)).send().await.map_err(|e| e.to_string())?;
+    let h = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let etag = format!("{}|{}|{}", h("etag"), h("last-modified"), s.opt("new_textures"));
+    let key = dir.to_lowercase();
+    if !force && sync.synced.lock().unwrap().get(&key) == Some(&etag) {
+        return Ok(None);
+    }
+    if *sync.etag.lock().unwrap() != etag {
+        *cache.0.lock().unwrap() = None; // список на CDN сменился — старый в памяти не годится
+        *sync.etag.lock().unwrap() = etag.clone();
+    }
+    let (base, list) = get_manifest(&net, &cache, &s).await?;
+    let d = std::path::PathBuf::from(&dir);
+    let rep = tokio::task::spawn_blocking(move || updater::scan(&|_| {}, &d, &list, false, &base)).await.map_err(|e| e.to_string())?;
+    if rep.changed.is_empty() {
+        let mut m = sync.synced.lock().unwrap();
+        m.insert(key, etag);
+        let _ = std::fs::write(&sync.path, serde_json::to_vec(&*m).unwrap_or_default());
+        return Ok(None);
+    }
+    Ok(Some(GameUpdate { files: rep.changed.len(), bytes: rep.download_bytes, paths: rep.changed.into_iter().map(|c| c.path).collect() }))
+}
+
 // ---------- установка игры с нуля ----------
 #[derive(serde::Serialize)]
 struct InstallInfo {
@@ -787,6 +831,40 @@ fn game_count() -> u32 {
     launch::game_count()
 }
 
+/// Первый запуск после установки: окно покажет, где теперь лаунчер.
+#[tauri::command]
+fn just_installed() -> bool {
+    has_arg("--installed")
+}
+
+fn message_box(text: &str, flags: u32) -> i32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW;
+    let w = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    unsafe { MessageBoxW(std::ptr::null_mut(), w(text).as_ptr(), w("arz-wiki launcher").as_ptr(), flags) }
+}
+
+fn uninstall_dialog() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_YESNO};
+    if install::test_mode() {
+        install::uninstall(); // проверочный запуск: без окон-вопросов
+        return;
+    }
+    if !single::acquire(std::time::Duration::from_secs(0)) {
+        message_box("Лаунчер сейчас открыт. Закройте его (если он в трее: правая кнопка по значку → «Выход») и удалите ещё раз.", MB_ICONINFORMATION);
+        return;
+    }
+    if message_box("Удалить arz-wiki launcher с компьютера?\n\nИгра, сборки и скриншоты останутся. Настройки и аккаунты тоже сохранятся — на случай, если поставите лаунчер снова.", MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    install::uninstall();
+    message_box("arz-wiki launcher удалён.", MB_ICONINFORMATION);
+}
+
+#[tauri::command]
+fn game_state() -> launch::GameState {
+    launch::game_state()
+}
+
 #[tauri::command]
 fn game_kill() -> u32 {
     launch::kill_all()
@@ -859,6 +937,15 @@ fn show_main(app: &AppHandle) {
 pub fn run() {
     // Проверочный запуск со своей папкой настроек и тихое обновление работают рядом с обычным лаунчером.
     let alone = std::env::var_os("ARZ_LAUNCHER_CONFIG").is_none() && !has_arg("--update");
+    let installer = (alone || install::test_mode()) && !has_arg("--update");
+    if has_arg("--uninstall") {
+        uninstall_dialog();
+        return;
+    }
+    // скачали и открыли из «Загрузок» — ставим себя на ПК и запускаемся уже оттуда
+    if installer && !has_arg("--installed") && install::from_elsewhere() {
+        return;
+    }
     if alone && !single::acquire(std::time::Duration::from_secs(if has_arg("--after-update") { 15 } else { 0 })) {
         return;
     }
@@ -901,9 +988,15 @@ pub fn run() {
             let saver = app.state::<SettingsState>().data.lock().unwrap().opt("saver");
             app.manage(Net { http: client, saver: saver.into() });
             app.manage(ManifestCache(Mutex::new(None)));
+            let sync_path = dir.join("game-sync.json");
+            let synced = std::fs::read(&sync_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            app.manage(GameSync { etag: Mutex::new(String::new()), synced: Mutex::new(synced), path: sync_path });
             app.manage(AdUrls(Mutex::new(vec![])));
             app.manage(CopyState { cancel: Default::default(), busy: Default::default() });
             register_toast_app(&dir);
+            if installer {
+                std::thread::spawn(|| install::settle(has_arg("--installed")));
+            }
             if !silent_update {
                 payday_watch(app.handle().clone());
                 game_watch(app.handle().clone());
@@ -954,6 +1047,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             saver_set,
+            game_state,
+            game_update_check,
+            just_installed,
             save_settings,
             detect_game_dir,
             get_servers,

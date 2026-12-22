@@ -705,3 +705,8 @@ body.simple #page-home.active { justify-content: flex-start; padding-top: 12px; 
 #play-safe { align-self: flex-start; padding: 6px 12px; border-radius: 8px; background: rgba(13, 15, 19, .82); color: #e6e9ef; }
 #play-safe:hover { background: var(--card-2); }
 .foot.is-saver .foot-sep, .foot.is-saver .foot-hint, .foot.is-saver #foot-check { display: none; }
+.running.is-crashed { background: rgba(229, 72, 77, .14); border-color: rgba(229, 72, 77, .55); }
+.running.is-crashed .dot { background: var(--red); box-shadow: none; }
+.btn-play.is-update { background: var(--green); box-shadow: 0 10px 34px rgba(52, 199, 123, .35); }
+.btn-play.is-update:hover { background: var(--green-2); box-shadow: 0 14px 44px rgba(52, 199, 123, .5); }
+.btn-play.is-update::before { border-color: var(--green-2); }

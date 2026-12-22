@@ -15,7 +15,13 @@ use std::time::{Duration, Instant};
 pub const CDN: [&str; 2] = ["https://pc.az-ins.com/release", "https://arz-pc.react-group.tech/release"];
 
 /// Эти папки и файлы игрок меняет сам — не сверяем и не перезаписываем.
-const SKIP: [&str; 5] = ["moonloader/config", "moonloader/resources", "mods/mods.img", "azvoice", "cef/cache"];
+const SKIP: [&str; 5] = ["moonloader/config", "moonloader/resources", "mods/mods.img", "azvoice/", "cef/cache"];
+
+/// Тип записи в манифесте — как у официального лаунчера:
+/// file — обычный файл; check — сверяется по MD5 всегда (core.asi, samp.dll, лимиты);
+/// res — только докачать, если нет (игрок может его менять); delete — старый файл, Аризона его убрала.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind { File, Check, Res, Delete }
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Entry {
@@ -26,9 +32,8 @@ pub struct Entry {
     /// Имя файла на CDN. У вариантов текстур оно другое: trees.img_default ставится как trees.img.
     #[serde(skip)]
     pub src: String,
-    /// true — обычный файл игры; false — check/res: нужен при установке, но игрок может его менять.
     #[serde(skip)]
-    pub strict: bool,
+    pub kind: Kind,
 }
 
 /// Имя из манифеста не должно выводить за пределы папки игры.
@@ -72,6 +77,7 @@ fn walk(node: &Value, prefix: &str, variant: &str, out: &mut Vec<Entry>) {
         let path = if prefix.is_empty() { name.to_string() } else { format!("{prefix}/{name}") };
         match it.get("type").and_then(|x| x.as_str()).unwrap_or("") {
             "dir" => walk(it, &path, variant, out),
+            "delete" => out.push(Entry { src: path.clone(), path, size: 0, hash: String::new(), date_change: 0, kind: Kind::Delete }),
             kind @ ("file" | "check" | "res") => {
                 // variant_tag: "future" — новые текстуры, "default" — обычные.
                 if let Some(tag) = it.get("variant_tag").and_then(|x| x.as_str()) {
@@ -84,14 +90,14 @@ fn walk(node: &Value, prefix: &str, variant: &str, out: &mut Vec<Entry>) {
                 });
                 out.push(Entry {
                     src: path.clone(),
-                    strict: kind == "file",
+                    kind: match kind { "check" => Kind::Check, "res" => Kind::Res, _ => Kind::File },
                     path: local.unwrap_or(path),
                     size: it.get("size").and_then(|x| x.as_u64()).unwrap_or(0),
                     hash: it.get("hash").and_then(|x| x.as_str()).unwrap_or("").to_lowercase(),
                     date_change: it.get("date_change").and_then(|x| x.as_i64()).unwrap_or(0),
                 });
             }
-            _ => {} // delete — файлы прошлых версий, сами ничего не удаляем
+            _ => {}
         }
     }
 }
@@ -139,7 +145,7 @@ fn skipped(path: &str) -> bool {
 pub fn scan(emit: &(dyn Fn(Progress) + Sync), game_dir: &Path, entries: &[Entry], only_base: bool, cdn: &str) -> ScanReport {
     let list: Vec<&Entry> = entries
         .iter()
-        .filter(|e| e.strict && !skipped(&e.path) && (!only_base || !e.path.contains('/')))
+        .filter(|e| !skipped(&e.path) && (!only_base || !e.path.contains('/')))
         .collect();
     let total = list.len();
     let mut changed = vec![];
@@ -150,6 +156,9 @@ pub fn scan(emit: &(dyn Fn(Progress) + Sync), game_dir: &Path, entries: &[Entry]
         }
         let p: PathBuf = game_dir.join(e.path.replace('/', "\\"));
         let reason = match std::fs::metadata(&p) {
+            Ok(m) if e.kind == Kind::Delete => m.is_file().then_some("старый файл, удалить"),
+            Err(_) if e.kind == Kind::Delete => None,
+            Ok(_) if e.kind == Kind::Res => None, // свой файл игрока не трогаем
             Err(_) => Some("нет файла"),
             Ok(m) if m.len() != e.size => Some("другой размер"),
             Ok(m) => {
@@ -322,8 +331,16 @@ pub async fn download(
     entries: &[Entry],
     paths: &[String],
 ) -> Result<u32, String> {
-    let list: Vec<&Entry> = entries.iter().filter(|e| paths.contains(&e.path)).collect();
-    fetch_all(emit, client, base, game_dir, &list, &AtomicBool::new(false), 0).await
+    let (gone, list): (Vec<&Entry>, Vec<&Entry>) = entries.iter().filter(|e| paths.contains(&e.path)).partition(|e| e.kind == Kind::Delete);
+    let mut n = 0;
+    for e in gone {
+        let p = game_dir.join(e.path.replace('/', "\\"));
+        if p.is_file() {
+            std::fs::remove_file(&p).map_err(|x| format!("{}: не удаляется, возможно, игра запущена: {x}", e.path))?;
+            n += 1;
+        }
+    }
+    Ok(n + fetch_all(emit, client, base, game_dir, &list, &AtomicBool::new(false), 0).await?)
 }
 
 // ---------- установка игры с нуля ----------
@@ -357,7 +374,7 @@ pub fn install_dir(dir: &str) -> Result<PathBuf, String> {
 /// gta_sa.exe идёт последним: пока его нет, папка не считается готовой игрой.
 pub fn install_left<'a>(dir: &Path, entries: &'a [Entry]) -> (Vec<&'a Entry>, u64) {
     let (mut left, mut have) = (vec![], 0);
-    for e in entries {
+    for e in entries.iter().filter(|e| e.kind != Kind::Delete) {
         let p = dir.join(e.path.replace('/', "\\"));
         let ready = std::fs::metadata(&p).map(|m| {
             m.len() == e.size && (filetime::FileTime::from_last_modification_time(&m).unix_seconds() == e.date_change || md5_file(&p).map(|h| h == e.hash).unwrap_or(false))

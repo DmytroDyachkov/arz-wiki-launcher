@@ -98,22 +98,44 @@ pub fn game_pids() -> Vec<u32> {
     out
 }
 
-/// PID копий игры, у которых есть живое окно (видимое и отвечающее). Их не трогаем — это рабочие твинки.
-fn alive_pids() -> Vec<u32> {
+/// Видимые окна верхнего уровня: процесс, «не отвечает», окно-диалог (класс #32770, им же сделаны MessageBox), заголовок.
+struct Win { pid: u32, hung: bool, dialog: bool, title: String }
+
+fn top_windows() -> Vec<Win> {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible};
     unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
-        let v = &mut *(l as *mut Vec<u32>);
+        let v = &mut *(l as *mut Vec<Win>);
+        if IsWindowVisible(h) == 0 {
+            return 1;
+        }
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, &mut pid);
-        if IsWindowVisible(h) != 0 && IsHungAppWindow(h) == 0 {
-            v.push(pid);
-        }
+        let mut buf = [0u16; 256];
+        let n = GetClassNameW(h, buf.as_mut_ptr(), 256).max(0) as usize;
+        let dialog = String::from_utf16_lossy(&buf[..n]) == "#32770";
+        let n = GetWindowTextW(h, buf.as_mut_ptr(), 256).max(0) as usize;
+        v.push(Win { pid, hung: IsHungAppWindow(h) != 0, dialog, title: String::from_utf16_lossy(&buf[..n]) });
         1
     }
-    let mut v: Vec<u32> = vec![];
-    unsafe { EnumWindows(Some(cb), &mut v as *mut Vec<u32> as LPARAM) };
+    let mut v: Vec<Win> = vec![];
+    unsafe { EnumWindows(Some(cb), &mut v as *mut Vec<Win> as LPARAM) };
     v
+}
+
+/// PID копий игры, у которых есть живое окно (видимое и отвечающее). Их не трогаем — это рабочие твинки.
+fn alive_pids(w: &[Win]) -> Vec<u32> {
+    w.iter().filter(|x| !x.hung).map(|x| x.pid).collect()
+}
+
+/// Игра упала, но процесс висит с окном ошибки («Игра вылетела», ошибка fastman92 и т.п.):
+/// у процесса есть только окна-диалоги, а самого окна игры нет. Возвращает (pid, заголовок окна ошибки).
+fn crashed(pids: &[u32], w: &[Win]) -> Vec<(u32, String)> {
+    pids.iter().filter_map(|&p| {
+        let mine: Vec<&Win> = w.iter().filter(|x| x.pid == p).collect();
+        let err = mine.iter().find(|x| x.dialog)?;
+        mine.iter().all(|x| x.dialog).then(|| (p, err.title.clone()))
+    }).collect()
 }
 
 fn terminate(pid: u32) -> bool {
@@ -144,10 +166,11 @@ pub fn kill_hung() -> u32 {
     if pids.is_empty() {
         return 0;
     }
-    let alive = alive_pids();
-    let hung: Vec<u32> = pids.into_iter().filter(|p| !alive.contains(p)).collect();
+    let w = top_windows();
+    let (alive, dead) = (alive_pids(&w), crashed(&pids, &w));
+    let hung: Vec<u32> = pids.into_iter().filter(|p| !alive.contains(p) || dead.iter().any(|d| d.0 == *p)).collect();
     let n = hung.iter().filter(|p| terminate(**p)).count() as u32;
-    if alive.iter().all(|p| !game_pids().contains(p)) {
+    if game_pids().is_empty() {
         kill_enb();
     }
     n
@@ -158,6 +181,22 @@ pub fn kill_all() -> u32 {
     let n = game_pids().into_iter().filter(|p| terminate(*p)).count() as u32;
     kill_enb();
     n
+}
+
+#[derive(Serialize)]
+pub struct GameState {
+    pub count: u32,
+    /// Заголовки окон ошибок у копий, которые вылетели, но не закрылись.
+    pub crashed: Vec<String>,
+}
+
+pub fn game_state() -> GameState {
+    let pids = game_pids();
+    if pids.is_empty() {
+        return GameState { count: 0, crashed: vec![] };
+    }
+    let w = top_windows();
+    GameState { count: pids.len() as u32, crashed: crashed(&pids, &w).into_iter().map(|x| x.1).collect() }
 }
 
 /// Сколько запущено копий игры (для счётчика на кнопке «Закрыть»).

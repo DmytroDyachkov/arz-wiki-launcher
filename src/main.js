@@ -458,9 +458,45 @@ async function doLaunch(st, safe = false) {
 
 $('#play-btn').addEventListener('click', async () => {
   $('#play-btn').disabled = true;
-  await doLaunch($('#play-status'));
+  if (state.gameUpd) await updateGame(); else await doLaunch($('#play-status'));
   $('#play-btn').disabled = false;
 });
+
+// ---------- обновление игры вместо «Играть» ----------
+// Лаунчер узнаёт метку версии списка файлов на CDN Аризоны (короткий запрос). Сменилась — сверяет сборку.
+// Есть отличия — кнопка «Играть» становится «Обновить» и докачивает только их.
+async function checkGameUpdate(force = false) {
+  if (SAVER || !state.settings || state.gameUpdating) return;
+  try { state.gameUpd = await invoke('game_update_check', { force }); } catch (e) { console.warn('game update', e); return; }
+  drawPlay();
+}
+function drawPlay() {
+  const u = state.gameUpd, b = $('#play-btn');
+  b.classList.toggle('is-update', !!u);
+  b.querySelector('b').textContent = u ? 'ОБНОВИТЬ' : 'ИГРАТЬ';
+  b.title = u ? `Вышло обновление Аризоны. Скачаю только изменённые файлы с официального CDN: ${u.files} шт., ${fmtMB(u.bytes)}` : '';
+  if (u && !state.gameUpdating) setStatus($('#play-status'), `Вышло обновление игры: ${fmtMB(u.bytes)}. Без него Аризона может не пустить на сервер.`);
+  else if (!u && $('#play-status').textContent.startsWith('Вышло обновление игры')) setStatus($('#play-status'), 'Готово к запуску игры');
+}
+async function updateGame() {
+  const u = state.gameUpd, st = $('#play-status');
+  if (!u || needNet(st)) return;
+  if (await invoke('game_count')) { setStatus(st, 'Сначала закройте игру: файлы запущенной игры не заменить.', 'err'); return; }
+  state.gameUpdating = true;
+  setStatus(st, 'Обновляю игру…');
+  try {
+    await invoke('download_files', { paths: u.paths, dir: null });
+    state.gameUpdating = false;
+    await checkGameUpdate(true);
+    if (state.gameUpd) setStatus(st, `Обновилось не всё: осталось файлов ${state.gameUpd.files}. Нажмите «Обновить» ещё раз.`, 'err');
+    else { setStatus(st, 'Игра обновлена. Можно играть', 'ok'); toast('gupd', 'ok', 'Игра обновлена', 'Скачаны только изменённые файлы с CDN Аризоны.', null, 5000); }
+  } catch (e) {
+    setStatus(st, 'Обновление не скачалось: ' + e, 'err');
+  }
+  state.gameUpdating = false;
+  $('#dock-line').style.width = '0';
+}
+setInterval(() => checkGameUpdate(), 30 * 60000);
 
 $('#play-safe').addEventListener('click', async () => {
   const b = $('#play-safe');
@@ -670,7 +706,9 @@ function applyBuilds(s) {
   $('#game-dir').value = s.game_dir || '';
   $('#upd-dir').textContent = s.game_dir || 'не выбрана';
   renderBuilds(); updatePreview();
+  if (s.game_dir !== lastGameDir) { lastGameDir = s.game_dir; state.gameUpd = null; drawPlay(); checkGameUpdate(); }
 }
+let lastGameDir = null;
 function renderBuilds() {
   const l = state.settings.builds || [], act = activeBuild();
   $('#build-name').textContent = act ? act.name : (l.length ? 'не выбрана' : 'добавьте папку с игрой');
@@ -1027,6 +1065,7 @@ $('#shots-reload').addEventListener('click', () => { loadShots(); });
 
 // ---------- что нового ----------
 const CHANGELOG = [
+  ['0.6.2', ['Исправлено: обновление сборок не трогало core.asi, samp.dll, gta_sa.exe и файл лимитов, из-за этого после обновления игра могла вылетать или не запускаться (ошибка fastman92 про Weapon type ID). Теперь сборки обновляются так же, как официальным лаунчером, и старые файлы карты удаляются.', 'Когда выходит обновление Аризоны, вместо «Играть» появляется кнопка «Обновить»: она скачает только изменённые файлы.', 'При скачивании видны скорость и сколько осталось.', 'Если игра вылетела и висит с окном ошибки, лаунчер так и пишет и закрывает её одной кнопкой. «Играть» тоже закроет её сама.', 'Лаунчер устанавливается на компьютер: ярлык на рабочем столе и в «Пуске», удалить можно через «Установленные приложения» Windows.']],
   ['0.6.1', ['Режим «Экономия трафика» в настройках: лаунчер совсем не выходит в интернет, автообновление тоже выключается. Игра запускается как обычно.', 'Убрали неоновую вывеску со стандартного фона: она путалась с кнопкой «Играть».']],
   ['0.6.0', ['Установка игры с нуля: лаунчер скачает её с официального CDN Аризоны, обрыв связи не страшен.', 'Кнопка «Запустить без скриптов»: сразу видно, виноват ли скрипт в вылете.', 'Наборы скриптов: запомните, что включено, и переключайте одним нажатием.', 'Сборку можно привязать к аккаунту.', 'Галерея: фильтры по дате, виду, серверу, нику и сборке.', 'Трей: крестик может сворачивать лаунчер к часам, есть запуск вместе с Windows.', 'Перенос настроек на другой компьютер одним файлом, без паролей.', 'Простой вид без снега, картинок и анимации.', 'Исправлено: файлы деревьев и оружия не докачивались при обновлении игры.']],
   ['0.5.1', ['Лаунчер снова спрашивает перед удалением аккаунта или сборки, скачиванием файлов во все сборки и закрытием игры.', 'В мини-режиме можно выбрать сборку.', 'Изменили или удалили выбранный аккаунт — ник и сервер над кнопкой «Играть» меняются сразу.', 'Скриншоты из игры переехали в отдельную вкладку «Галерея».', 'Главный экран без большого баннера Telegram: чат открывается кнопкой в шапке.', 'Иконка Telegram в шапке вместо текстового символа.']],
@@ -1116,12 +1155,28 @@ $('#dl-btn').addEventListener('click', async () => {
     $('#upd-list').innerHTML = '';
   } catch (e) { setStatus(st, 'Ошибка докачки: ' + e, 'err'); $('#dl-btn').disabled = false; }
 });
+// Скорость загрузки: среднее за последние 10 секунд, отдельно для каждой сборки
+const speeds = {};
+function speedOf(key, done, total) {
+  const now = Date.now(), l = (speeds[key] = speeds[key] || []);
+  if (l.length && done < l[l.length - 1][1]) l.length = 0; // началась новая загрузка
+  l.push([now, done]);
+  while (l.length > 2 && now - l[0][0] > 10000) l.shift();
+  const [t0, d0] = l[0], v = now - t0 > 1500 ? Math.max(0, (done - d0) / (now - t0) * 1000) : 0;
+  if (!v || done >= total) return '';
+  const left = (total - done) / v;
+  return ` · ${fmtMB(v)}/с · осталось ${left < 60 ? 'меньше минуты' : `${Math.ceil(left / 60)} мин`}`;
+}
 if (T) T.event.listen('upd-progress', ({ payload: p }) => {
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
-  if (p.tag) { allRow(p.tag, p.stage === 'download' ? `скачиваю ${fmtMB(p.done)} из ${fmtMB(p.total)}` : `проверяю ${p.done} из ${p.total}`, '', pct); return; }
+  if (p.tag) { allRow(p.tag, p.stage === 'download' ? `скачиваю ${fmtMB(p.done)} из ${fmtMB(p.total)}${speedOf(p.tag, p.done, p.total)}` : `проверяю ${p.done} из ${p.total}`, '', pct); return; }
   $('#upd-bar').style.width = pct + '%';
   $('#dock-line').style.width = pct + '%';
-  if (p.stage === 'download') setStatus($('#upd-status'), `Скачиваю ${p.file} — ${fmtMB(p.done)} из ${fmtMB(p.total)}`);
+  if (p.stage === 'download') {
+    const sp = speedOf('', p.done, p.total);
+    setStatus($('#upd-status'), `Скачиваю ${p.file} — ${fmtMB(p.done)} из ${fmtMB(p.total)}${sp}`);
+    if (state.gameUpdating) setStatus($('#play-status'), `Обновляю игру: ${fmtMB(p.done)} из ${fmtMB(p.total)}${sp}`);
+  }
   else if (p.file) setStatus($('#upd-status'), `Проверяю ${p.done} из ${p.total}: ${p.file}`);
 });
 
@@ -1236,18 +1291,27 @@ $('#mini-start').addEventListener('click', async () => {
   const ok = await doLaunch($('#mini-status'));
   setTimeout(() => { b.disabled = false; b.querySelector('.spinner').hidden = true; refreshKill(); }, ok ? 4000 : 0);
 });
+let crashSeen = '';
 async function refreshKill() {
-  const n = await invoke('game_count');
+  const g = await invoke('game_state'), n = g.count, dead = g.crashed.length;
   $('#kill-badge').hidden = !n;
   $('#kill-badge').textContent = n;
   $('#running').hidden = !n;
-  $('#running-text').textContent = n > 1 ? `Игра запущена · окон: ${n}` : 'Игра запущена';
+  $('#running').classList.toggle('is-crashed', !!dead);
+  // игра упала, но висит с окном ошибки — это не «запущена»
+  $('#running-text').textContent = dead ? (dead === n ? 'Игра вылетела' : 'Вылетела копия игры') : n > 1 ? `Игра запущена · окон: ${n}` : 'Игра запущена';
+  $('#running').title = dead ? `Окно ошибки: ${g.crashed[0] || 'без названия'}. Нажмите, чтобы закрыть игру. «Играть» тоже закроет вылетевшую копию сама.` : 'Принудительно закрыть игру (все окна gta_sa.exe)';
+  const key = g.crashed.join('|');
+  if (dead && key !== crashSeen) toast('crash', 'err', 'Игра вылетела', `Окно ошибки: «${g.crashed[0] || 'без названия'}». Если вылет повторяется, проверьте файлы сборки: «Файлы игры» → «Проверить всё».`, { label: 'Закрыть игру', run: () => invoke('game_kill').then(() => setTimeout(refreshKill, 800)) }, 0);
+  if (!dead) toastHide('crash');
+  crashSeen = key;
   return n;
 }
 async function killGame(st) {
   const cnt = await invoke('game_count');
   if (!cnt) { setStatus(st, 'Игра не запущена'); return; }
-  if (!await ask(cnt > 1 ? `Запущено копий игры: ${cnt}. Закрыть все?` : 'Принудительно закрыть игру? Несохранённое в игре пропадёт.', 'Закрыть игру')) return;
+  const crashedOnly = $('#running').classList.contains('is-crashed') && cnt === 1;
+  if (!crashedOnly && !await ask(cnt > 1 ? `Запущено копий игры: ${cnt}. Закрыть все?` : 'Принудительно закрыть игру? Несохранённое в игре пропадёт.', 'Закрыть игру')) return;
   const n = await invoke('game_kill');
   setStatus(st, n ? `Закрыто процессов gta_sa.exe: ${n}` : 'Игра не запущена');
   setTimeout(refreshKill, 800);
@@ -1416,6 +1480,8 @@ function drawHistory(servers) {
 (async () => {
   try { await loadSettings(); } catch (e) { setStatus($('#play-status'), 'Настройки: ' + e, 'err'); return; }
   loadServers(true);
+  lastGameDir = state.settings.game_dir;
+  setTimeout(() => checkGameUpdate(), 3000);
   loadFeed().catch(() => {});
   loadOfficial().catch(() => {});
   invoke('app_version').then((v) => { $('#ver-line').textContent = 'версия ' + v; $('#foot-ver').textContent = 'v' + v; });
@@ -1427,6 +1493,7 @@ function drawHistory(servers) {
   const tab = await invoke('start_tab');
   initInstall().catch(() => {});
   invoke('autostart_get').then((v) => { $('#ui-autostart').checked = v; }).catch(() => {});
+  invoke('just_installed').then((v) => { if (v) toast('installed', 'ok', 'Лаунчер установлен на компьютер', 'Ярлык «arz-wiki launcher» теперь на рабочем столе и в меню «Пуск». Файл из «Загрузок» можно удалить.', null, 12000); }).catch(() => {});
   if (!tab && needSetup()) { localStorage.setItem('arzSeenVer', await invoke('app_version')); openSetup(); }
   else if (!tab) autoWhatsNew().catch(() => {});
   if (tab === 'settings') drawer(true);

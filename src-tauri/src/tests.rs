@@ -340,8 +340,10 @@ async fn install_stop_and_resume() {
     let all = updater::manifest(&c, &base, "default").await.unwrap();
     let find = |p: &str| all.iter().find(|e| e.path == p).unwrap_or_else(|| panic!("нет {p}")).clone();
     let trees = find("models/trees.img");
-    assert_eq!((trees.src.as_str(), trees.strict), ("models/trees.img_default", true));
-    assert!(!find("gta_sa.exe").strict && !find("crashes.cfg").strict);
+    use updater::Kind;
+    assert_eq!((trees.src.as_str(), trees.kind), ("models/trees.img_default", Kind::File));
+    assert_eq!((find("gta_sa.exe").kind, find("core.asi").kind, find("arizona/LauncherLimits.ini").kind), (Kind::Check, Kind::Check, Kind::Check));
+    assert_eq!(find("crashes.cfg").kind, Kind::Res);
     let mut list: Vec<updater::Entry> = all.iter().filter(|e| e.size < 20_000).take(25).cloned().collect();
     list.extend([find("gta_sa.exe"), trees, find("crashes.cfg"), find("$fastman92limitAdjuster.asi")]);
     let dir = fresh("arz-install-test").join("Arizona RP");
@@ -456,4 +458,46 @@ fn settings_move_to_new_pc() {
     assert_eq!((s.favorites.clone(), s.builds[0].sets.len()), (vec![1, 3], 1));
     std::fs::write(&f, b"{\"a\":1}").unwrap();
     assert!(transfer::read(&f).is_err());
+}
+
+// ---------- 0.6.2: check / res / delete как у официального лаунчера ----------
+#[tokio::test]
+async fn scan_check_res_delete() {
+    use updater::{Entry, Kind};
+    let dir = fresh("arz-scan-kinds");
+    let md5 = |b: &[u8]| { use md5::Digest; hex::encode(md5::Md5::digest(b)) };
+    let e = |path: &str, body: &[u8], kind: Kind| Entry { path: path.into(), src: path.into(), size: body.len() as u64, hash: md5(body), date_change: 1, kind };
+    std::fs::create_dir_all(dir.join("arizona")).unwrap();
+    std::fs::create_dir_all(dir.join("data/maps")).unwrap();
+    std::fs::write(dir.join("core.asi"), b"old core").unwrap();          // check: другой хеш — обновить
+    std::fs::write(dir.join("arizona/LauncherLimits.ini"), b"limit=111").unwrap(); // check, тот же размер
+    std::fs::write(dir.join("crashes.cfg"), b"my own settings").unwrap(); // res: свой файл игрока не трогаем
+    std::fs::write(dir.join("data/maps/old.ipl"), b"x").unwrap();       // delete: старый файл карты
+    let list = vec![
+        e("core.asi", b"new core", Kind::Check),
+        e("arizona/LauncherLimits.ini", b"limit=255", Kind::Check),
+        e("crashes.cfg", b"default", Kind::Res),
+        e("mouse.png", b"png", Kind::Res),
+        Entry { path: "data/maps/old.ipl".into(), src: "data/maps/old.ipl".into(), size: 0, hash: String::new(), date_change: 0, kind: Kind::Delete },
+        Entry { path: "data/maps/gone.ipl".into(), src: "data/maps/gone.ipl".into(), size: 0, hash: String::new(), date_change: 0, kind: Kind::Delete },
+    ];
+    let r = updater::scan(&|_| {}, &dir, &list, false, "test");
+    let got: Vec<(&str, &str)> = r.changed.iter().map(|c| (c.path.as_str(), c.reason.as_str())).collect();
+    println!("{got:?}");
+    assert_eq!(got, vec![("core.asi", "другой хеш"), ("arizona/LauncherLimits.ini", "другой хеш"), ("mouse.png", "нет файла"), ("data/maps/old.ipl", "старый файл, удалить")]);
+    assert_eq!(r.ok, 2);
+    let base = only_root(updater::scan(&|_| {}, &dir, &list, true, "test"));
+    assert_eq!(base, vec!["core.asi", "mouse.png"]);
+    // удаление идёт без сети
+    let n = updater::download(&|_| {}, &client(), "http://127.0.0.1:9", &dir, &list, &["data/maps/old.ipl".to_string()]).await.unwrap();
+    assert_eq!(n, 1);
+    assert!(!dir.join("data/maps/old.ipl").exists());
+    // при установке с нуля записи delete не качаются
+    let (left, _) = updater::install_left(&dir, &list);
+    assert!(left.iter().all(|e| e.kind != Kind::Delete));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn only_root(r: updater::ScanReport) -> Vec<String> {
+    r.changed.into_iter().map(|c| c.path).collect()
 }
