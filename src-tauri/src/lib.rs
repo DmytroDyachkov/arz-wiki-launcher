@@ -1027,7 +1027,11 @@ async fn install_update(app: AppHandle, net: State<'_, Net>) -> Result<(), Strin
     let r = self_update::check(net.c()?).await;
     let u = r.available.ok_or("Обновлений нет")?;
     let hidden = app.get_webview_window("main").map(|w| !w.is_visible().unwrap_or(true)).unwrap_or(false);
-    self_update::install(net.c()?, &u, hidden).await?;
+    let a = app.clone();
+    self_update::install(net.c()?, &u, hidden, move |done, total| {
+        let _ = a.emit("self-update-progress", (done, total));
+    })
+    .await?;
     app.exit(0);
     Ok(())
 }
@@ -1222,7 +1226,7 @@ pub fn run() {
                     let client = handle.state::<Net>().http.clone();
                     let r = self_update::check(&client).await;
                     if let Some(u) = r.available {
-                        if let Err(e) = self_update::install(&client, &u, false).await {
+                        if let Err(e) = self_update::install(&client, &u, false, |_, _| {}).await {
                             eprintln!("обновление не установлено: {e}");
                         }
                     }

@@ -92,18 +92,28 @@ pub fn cleanup() {
 }
 
 /// Скачать, проверить подпись, заменить exe и запустить новую версию. Вызывающий после этого закрывает приложение.
-pub async fn install(client: &reqwest::Client, u: &UpdateInfo, hidden: bool) -> Result<(), String> {
-    let data = client
+pub async fn install(client: &reqwest::Client, u: &UpdateInfo, hidden: bool, progress: impl Fn(u64, u64)) -> Result<(), String> {
+    let mut r = client
         .get(&u.url)
-        .timeout(Duration::from_secs(300))
+        .timeout(Duration::from_secs(600))
         .send()
         .await
         .map_err(|e| e.to_string())?
         .error_for_status()
-        .map_err(|e| e.to_string())?
-        .bytes()
-        .await
         .map_err(|e| e.to_string())?;
+    let total = r.content_length().filter(|&n| n > 0).unwrap_or(u.size);
+    let mut data = Vec::with_capacity(total as usize);
+    let mut last = std::time::Instant::now();
+    progress(0, total);
+    while let Some(c) = r.chunk().await.map_err(|e| e.to_string())? {
+        data.extend_from_slice(&c);
+        // Не чаще 4 раз в секунду, чтобы не заваливать окно событиями.
+        if last.elapsed() >= Duration::from_millis(250) {
+            last = std::time::Instant::now();
+            progress(data.len() as u64, total.max(data.len() as u64));
+        }
+    }
+    progress(data.len() as u64, data.len() as u64);
     verify(&data, &u.sha256, &u.signature, PUBKEY)?;
     let exe = exe_path()?;
     let new = exe.with_extension("new.exe");

@@ -729,3 +729,11 @@ body.simple #page-home.active { justify-content: flex-start; padding-top: 12px; 
 .xfer .field { margin-bottom: 10px; }
 .xfer .opt { padding: 4px 0; }
 .xfer-progs { max-height: 120px; overflow: auto; font: 11.5px/1.45 Consolas, monospace; color: var(--text-2); background: var(--card-2); border-radius: 8px; padding: 6px 10px; margin: 6px 0 10px; }
+
+/* вкладка «Сборки»: разделы */
+#build-list .acc:first-child { border-top: 0; padding-top: 0; }
+#build-list .acc .acc-info { flex: 1 1 120px; min-width: 0; }
+#build-list .acc .acc-note { order: 3; }
+.bp-add { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.bp > .card:first-child { margin-top: 0; }
+.btn-play.is-update:disabled, .btn-play.is-update:disabled:hover { background: var(--card-2); color: var(--dim); box-shadow: none; }
