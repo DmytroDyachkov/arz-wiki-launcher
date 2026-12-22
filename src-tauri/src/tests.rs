@@ -1,5 +1,5 @@
 //! Проверки на реальных данных. Запуск: cargo test --release -- --nocapture --test-threads=1
-use crate::{credentials, extras, launch, news, scripts, self_update, servers, settings::Settings, updater};
+use crate::{credentials, extras, launch, mods, news, scripts, self_update, servers, settings::Settings, updater};
 use std::path::PathBuf;
 
 fn client() -> reqwest::Client {
@@ -500,4 +500,128 @@ async fn scan_check_res_delete() {
 
 fn only_root(r: updater::ScanReport) -> Vec<String> {
     r.changed.into_iter().map(|c| c.path).collect()
+}
+
+// ---------- 0.6.3: журнал MoonLoader, вылеты, моды, файл сборки, каталог ----------
+#[test]
+fn ml_log_parse() {
+    let t = "[08:25:33.196446] (system)\tLoading script 'D:\\Games\\arizona\\moonloader\\[JF] Vice City Dollar.lua'...\n\
+[08:25:38.496348] (debug)\tNew script: 1B4CCD44\n\
+[08:25:38.669450] (error)\tVice City Dollar: ...arizona\\moonloader\\[JF] Vice City Dollar.lua:508: stack index 3, expected number, received nil\n\
+stack traceback:\n\
+\t[C]: in function '__newindex'\n\
+[08:25:38.672016] (error)\tVice City Dollar: Script died due to an error. (1B4CCD44)\n\
+[08:25:39.000000] (system)\tLoading script 'D:\\Games\\arizona\\moonloader\\ok.lua'...\n\
+[08:25:39.100000] (system)\tGood Script: Loaded successfully.\n\
+[08:26:00.000000] (error)\tskachka.lua: attempt to index nil value\n";
+    let l = mods::parse_ml(t);
+    assert_eq!(l.loaded, 1);
+    assert_eq!(l.scripts.len(), 2);
+    let v = &l.scripts[0];
+    assert_eq!((v.name.as_str(), v.errors, v.died), ("Vice City Dollar", 1, true));
+    assert_eq!(v.file, "", "файл не загрузился — имени файла в строке «Loaded» нет");
+    assert!(v.first.contains(":508:") && v.first.contains("stack traceback"));
+    assert_eq!(l.scripts[1].file, "skachka.lua");
+}
+
+#[test]
+fn crash_parse() {
+    let off: std::collections::HashSet<String> = mods::OFFICIAL_ASI.iter().map(|s| s.to_string()).collect();
+    let t = "Crash at: 0x004C87B6: c0000005\nTrace 0: 4c87b6 -> gta_sa.exe::CVehicleModelInfo::LoadEnvironmentMaps\nTrace 1: 5b8f30 -> gta_sa.exe::CVehicleModelInfo::SetupCommonData\n";
+    let c = mods::parse_crash(t, &off, &|_| true);
+    assert_eq!(c.frames.len(), 2);
+    assert!(c.suspects.is_empty() && c.action == "files" && c.hint.contains("машин") && c.reason.contains("нарушение"));
+    let t2 = "Crash at: 0x006FE144: c0000005\nTrace 0: 6fe144 -> gta_sa.exe::CCustomRoadsignMgr::Initialise\nTrace 1: 0x6A967A78 in core.asi + 0x57A78\nTrace 2: 0x10001234 in skygfx.asi + 0x1234\n";
+    let c = mods::parse_crash(t2, &off, &|m| m == "skygfx.asi");
+    assert_eq!(c.suspects, vec!["skygfx.asi"]);
+    assert_eq!(c.action, "mods");
+    let t3 = "Crash at: 0x1: c0000005\nTrace 0: 0x2 in MoonLoader.asi + 0x10\n";
+    assert_eq!(mods::parse_crash(t3, &off, &|_| true).action, "safe");
+}
+
+#[test]
+fn root_mods_toggle() {
+    let dir = fresh("arz-root-mods");
+    for f in ["core.asi", "MoonLoader.asi", "skygfx.asi", "#AntiAFK.asi", "readme.txt"] {
+        std::fs::write(dir.join(f), b"x").unwrap();
+    }
+    let off: std::collections::HashSet<String> = mods::OFFICIAL_ASI.iter().map(|s| s.to_string()).collect();
+    let names = |d: &std::path::Path| mods::root_mods(d, &off).into_iter().map(|m| (m.file, m.on)).collect::<Vec<_>>();
+    assert_eq!(names(&dir), vec![("#AntiAFK.asi".to_string(), true), ("skygfx.asi".to_string(), true)]);
+    mods::mod_toggle(&dir, "skygfx.asi", false).unwrap();
+    assert!(dir.join("skygfx.asi.arzoff").exists() && !dir.join("skygfx.asi").exists());
+    assert_eq!(names(&dir)[1], ("skygfx.asi".to_string(), false));
+    mods::mod_toggle(&dir, "skygfx.asi", true).unwrap();
+    assert!(dir.join("skygfx.asi").exists());
+    assert!(mods::mod_toggle(&dir, "..\\x.asi", false).is_err() && mods::mod_toggle(&dir, "MoonLoader.asi", false).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_file_roundtrip() {
+    use updater::{Entry, Kind};
+    let src = fresh("arz-export-src");
+    let put = |p: &str, b: &[u8]| { let f = src.join(p); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); std::fs::write(f, b).unwrap(); };
+    put("gta_sa.exe", b"official");
+    put("data/weapon.dat", b"modded weapons");
+    put("moonloader/MyScript.lua", b"script_name('x')");
+    put("moonloader/config/autologin.ini", b"password=secret");
+    put("moonloader/moonloader.log", b"log");
+    put("cef/cache/a.bin", b"cache");
+    put("skygfx.asi", b"mod");
+    let e = |p: &str| Entry { path: p.into(), src: p.into(), size: 1, hash: String::new(), date_change: 0, kind: Kind::File };
+    let list = vec![e("gta_sa.exe"), e("data/weapon.dat")];
+    let changed: std::collections::HashSet<String> = ["data/weapon.dat".to_string()].into();
+    let mut plan: Vec<String> = mods::export_plan(&src, &list, &changed, false, true).into_iter().map(|p| p.path).collect();
+    plan.sort();
+    assert_eq!(plan, vec!["data/weapon.dat", "moonloader/MyScript.lua", "skygfx.asi"], "без конфигов с паролями, логов и кеша");
+    let with_cfg = mods::export_plan(&src, &list, &changed, true, false);
+    assert!(with_cfg.iter().any(|p| p.path == "moonloader/config/autologin.ini") && !with_cfg.iter().any(|p| p.path == "data/weapon.dat"));
+    let picks = mods::export_plan(&src, &list, &changed, false, true);
+    let out = fresh("arz-export-out").join("Моя сборка.arzbuild");
+    let meta = mods::Meta { format: 1, name: "Моя сборка".into(), author: "Tester".into(), ..Default::default() };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    mods::export_zip(&src, &picks, &meta, &out, &stop, &|_, _| {}).unwrap();
+    let info = mods::import_info(&out).unwrap();
+    assert_eq!((info.meta.name.as_str(), info.files, info.scripts, info.programs.clone()), ("Моя сборка", 3, 1, vec!["skygfx.asi".to_string()]));
+    let dst = fresh("arz-import-dst");
+    std::fs::write(dst.join("gta_sa.exe"), b"official").unwrap();
+    assert_eq!(mods::import_unpack(&out, &dst, &stop, &|_, _| {}).unwrap(), 3);
+    assert_eq!(std::fs::read(dst.join("data/weapon.dat")).unwrap(), b"modded weapons");
+    assert!(dst.join("moonloader/MyScript.lua").exists() && !dst.join("arzbuild.json").exists());
+    // архив с выходом из папки не принимаем
+    let bad = fresh("arz-export-bad").join("bad.arzbuild");
+    {
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&bad).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file(mods::META, o).unwrap();
+        std::io::Write::write_all(&mut z, br#"{"format":1,"name":"x"}"#).unwrap();
+        z.start_file("../evil.asi", o).unwrap();
+        std::io::Write::write_all(&mut z, b"x").unwrap();
+        z.finish().unwrap();
+    }
+    assert!(mods::import_info(&bad).is_err());
+    assert!(mods::import_info(&src.join("gta_sa.exe")).is_err(), "не zip");
+    for d in ["arz-export-src", "arz-export-out", "arz-import-dst", "arz-export-bad"] {
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(d));
+    }
+}
+
+#[tokio::test]
+async fn catalog_live() {
+    assert!(mods::valid_repo("user/my-build") && !mods::valid_repo("a/b/c") && !mods::valid_repo("../x") && !mods::valid_repo("a/.."));
+    let l = mods::catalog(&client()).await.unwrap();
+    println!("сборок в каталоге: {}", l.len());
+    assert!(l.iter().all(|x| mods::valid_repo(&x.repo)));
+    // в репозитории лаунчера файла .arzbuild нет — должна быть понятная ошибка, а не паника
+    let e = mods::latest_asset(&client(), "DmytroDyachkov/arz-wiki-launcher").await.unwrap_err();
+    assert!(e.contains(".arzbuild"), "{e}");
+    // скачивание выпуска с GitHub (через редирект на objects.githubusercontent.com)
+    let a = mods::Asset { url: "https://github.com/DmytroDyachkov/arz-wiki-launcher/releases/download/v0.6.2/update.json".into(), name: "update.json".into(), size: 1000, tag: "v0.6.2".into() };
+    let to = fresh("arz-cat-dl").join("x.arzbuild");
+    let last = std::sync::Mutex::new(0u64);
+    mods::download(&client(), &a, &to, &|d, _| *last.lock().unwrap() = d).await.unwrap();
+    let body = std::fs::read_to_string(&to).unwrap();
+    assert!(body.contains("\"version\"") && *last.lock().unwrap() == body.len() as u64);
+    let _ = std::fs::remove_dir_all(to.parent().unwrap());
 }

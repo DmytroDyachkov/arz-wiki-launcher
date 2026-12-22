@@ -724,6 +724,7 @@ function renderBuilds() {
       <div class="acc-info"><b>${esc(b.name)}${act && act.id === b.id ? ' <span class="news-tag new">активна</span>' : ''}</b><span class="muted small" title="${esc(b.dir)}">${b.parent ? `форк от «${esc(b.parent)}» · ` : ''}${esc(b.dir)}</span></div>
       ${act && act.id === b.id ? '' : `<button class="btn btn-accent" data-b-use="${esc(b.id)}">Выбрать</button>`}
       <button class="btn" data-b-ml="${esc(b.id)}" title="Открыть папку moonloader этой сборки — сюда кладут Lua-скрипты">moonloader</button>
+      <button class="btn" data-b-exp="${esc(b.id)}" title="Сохранить моды этой сборки в один файл .arzbuild — чтобы отправить другу или выложить в каталог">Поделиться</button>
       <button class="btn" data-b-fork="${esc(b.id)}" title="Сделать копию этой сборки в новой папке. Потом меняйте в копии моды и скрипты, исходная не пострадает">Форк</button>
       <button class="btn" data-b-edit="${esc(b.id)}">Изменить</button>
       <button class="btn" data-b-del="${esc(b.id)}" title="Убрать из списка. Файлы игры останутся на диске">✕</button>
@@ -1065,6 +1066,7 @@ $('#shots-reload').addEventListener('click', () => { loadShots(); });
 
 // ---------- что нового ----------
 const CHANGELOG = [
+  ['0.6.3', ['«Поделиться» сборкой: моды сохраняются в один файл .arzbuild, друг ставит его кнопкой «Импорт из файла» — игра при этом берётся с CDN Аризоны.', 'Каталог сборок игроков во вкладке «Сборки»: установка в пару кликов. Сборки никто не проверяет, перед установкой лаунчер покажет, какие программы внутри.', 'Разбор вылетов во вкладке «Инструменты»: что упало, какой скрипт или мод виноват и что сделать. Там же журнал MoonLoader и выключатели сторонних .asi.']],
   ['0.6.2', ['Исправлено: обновление сборок не трогало core.asi, samp.dll, gta_sa.exe и файл лимитов, из-за этого после обновления игра могла вылетать или не запускаться (ошибка fastman92 про Weapon type ID). Теперь сборки обновляются так же, как официальным лаунчером, и старые файлы карты удаляются.', 'Когда выходит обновление Аризоны, вместо «Играть» появляется кнопка «Обновить»: она скачает только изменённые файлы.', 'При скачивании видны скорость и сколько осталось.', 'Если игра вылетела и висит с окном ошибки, лаунчер так и пишет и закрывает её одной кнопкой. «Играть» тоже закроет её сама.', 'Лаунчер устанавливается на компьютер: ярлык на рабочем столе и в «Пуске», удалить можно через «Установленные приложения» Windows.']],
   ['0.6.1', ['Режим «Экономия трафика» в настройках: лаунчер совсем не выходит в интернет, автообновление тоже выключается. Игра запускается как обычно.', 'Убрали неоновую вывеску со стандартного фона: она путалась с кнопкой «Играть».']],
   ['0.6.0', ['Установка игры с нуля: лаунчер скачает её с официального CDN Аризоны, обрыв связи не страшен.', 'Кнопка «Запустить без скриптов»: сразу видно, виноват ли скрипт в вылете.', 'Наборы скриптов: запомните, что включено, и переключайте одним нажатием.', 'Сборку можно привязать к аккаунту.', 'Галерея: фильтры по дате, виду, серверу, нику и сборке.', 'Трей: крестик может сворачивать лаунчер к часам, есть запуск вместе с Windows.', 'Перенос настроек на другой компьютер одним файлом, без паролей.', 'Простой вид без снега, картинок и анимации.', 'Исправлено: файлы деревьев и оружия не докачивались при обновлении игры.']],
@@ -1302,7 +1304,7 @@ async function refreshKill() {
   $('#running-text').textContent = dead ? (dead === n ? 'Игра вылетела' : 'Вылетела копия игры') : n > 1 ? `Игра запущена · окон: ${n}` : 'Игра запущена';
   $('#running').title = dead ? `Окно ошибки: ${g.crashed[0] || 'без названия'}. Нажмите, чтобы закрыть игру. «Играть» тоже закроет вылетевшую копию сама.` : 'Принудительно закрыть игру (все окна gta_sa.exe)';
   const key = g.crashed.join('|');
-  if (dead && key !== crashSeen) toast('crash', 'err', 'Игра вылетела', `Окно ошибки: «${g.crashed[0] || 'без названия'}». Если вылет повторяется, проверьте файлы сборки: «Файлы игры» → «Проверить всё».`, { label: 'Закрыть игру', run: () => invoke('game_kill').then(() => setTimeout(refreshKill, 800)) }, 0);
+  if (dead && key !== crashSeen) toast('crash', 'err', 'Игра вылетела', `Окно ошибки: «${g.crashed[0] || 'без названия'}». Закрыть её — кнопка «Игра вылетела» под «Играть». «Разобрать» покажет, что виновато.`, { label: 'Разобрать', run: () => { document.querySelector('.tab[data-tab="tools"]').click(); runTroubles(true); } }, 0);
   if (!dead) toastHide('crash');
   crashSeen = key;
   return n;
@@ -1731,3 +1733,191 @@ async function importSettings(path) {
     toast('import', 'ok', 'Настройки загружены', `Аккаунтов добавлено: ${p.accounts}, сборок: ${p.builds}.${p.skipped.length ? ` Нет на этом ПК: ${p.skipped.join(', ')}.` : ''} Пароли введите заново.`, null, 12000);
   } catch (e) { toast('import', 'err', 'Настройки не загрузились', String(e)); }
 }
+
+// ---------- вылеты и ошибки скриптов ----------
+const fmtSize = (b) => (b >= 1073741824 ? fmtGB(b) : fmtMB(b));
+const when = (ms) => (ms ? `${new Date(ms).toLocaleDateString('ru')} ${clock(ms)}` : '');
+let trLast = null;
+async function runTroubles(scroll = false) {
+  const st = $('#tr-status');
+  setStatus(st, 'Читаю журналы…');
+  let r;
+  try { r = await invoke('troubles', { dir: null }); } catch (e) { setStatus(st, String(e), 'err'); return; }
+  trLast = r;
+  const c = r.crash, ml = r.ml, act = { files: 'Проверить файлы сборки', safe: 'Запустить без скриптов', mods: 'К модам ниже' };
+  let h = '';
+  h += `<div class="tr-sec"><h4>Последний вылет игры</h4>`;
+  if (!c.found) h += '<div class="muted small">Журнала вылетов нет — игра не падала или в сборке нет crashes.asi.</div>';
+  else {
+    const fr = c.frames.slice(0, 4).map((f) => `${f.module}${f.func ? '::' + f.func : ''}`).join('\n');
+    h += `<ul class="diag-list"><li class="${c.suspects.length ? 'bad' : 'warn'}"><i>!</i><div class="grow"><b>${esc(when(c.time_ms))}${c.reason ? ' · ' + esc(c.reason) : ''}</b><span>${esc(c.hint)}</span></div>
+      <button class="btn" data-tr-act="${esc(c.action)}">${act[c.action] || 'Открыть'}</button></li></ul>
+      <details><summary>Где упало</summary><pre>${esc(fr || 'стек вызовов не записан')}\n\nфайл: crashlog\\${esc(c.file)}</pre></details>`;
+  }
+  h += '</div>';
+  h += `<div class="tr-sec"><h4>Ошибки скриптов${ml.time_ms ? ` · последний запуск ${esc(when(ml.time_ms))}` : ''}</h4>`;
+  if (!ml.found) h += '<div class="muted small">Журнала MoonLoader нет: в этой сборке MoonLoader не установлен или игра с ним не запускалась.</div>';
+  else if (!ml.scripts.length) h += `<div class="muted small">Ошибок нет. Загружено скриптов: ${ml.loaded}.</div>`;
+  else h += `<ul class="diag-list">${ml.scripts.map((s) => `<li class="${s.died ? 'bad' : 'warn'}"><i>${s.died ? '✕' : '!'}</i>
+      <div class="grow"><b>${esc(s.name)}${s.file && s.file !== s.name ? ` <span class="muted small">${esc(s.file)}</span>` : ''}</b><span>${s.died ? 'Скрипт упал и выключился' : `Ошибок: ${s.errors}`}${s.died && s.errors ? `, ошибок: ${s.errors}` : ''}</span>
+      ${s.first ? `<details><summary>Текст ошибки</summary><pre>${esc(s.first)}</pre></details>` : ''}</div>
+      ${s.file ? `<button class="btn" data-tr-off="${esc(s.file)}" title="Переименует скрипт в .off — MoonLoader перестанет его загружать. Включить обратно можно во вкладке «Сборки»">Отключить</button>` : ''}</li>`).join('')}</ul>`;
+  h += '</div>';
+  h += `<div class="tr-sec" id="tr-mods"><h4>Сторонние моды в папке игры (.asi)</h4>`;
+  h += r.mods.length ? `<div class="muted small">Их нет в официальных файлах Аризоны. Если игра вылетает, отключайте по одному: файл получит окончание .arzoff, вернуть можно здесь же.</div>
+    <ul class="scr-list">${r.mods.map((m) => `<li class="${m.on ? '' : 'is-off'}"><span class="scr-name">${esc(m.file)}</span><span class="scr-ver">${fmtSize(m.size)}</span>
+      <label class="switch" title="${m.on ? 'Выключить' : 'Включить'}"><input type="checkbox" data-tr-mod="${esc(m.file)}" ${m.on ? 'checked' : ''}><span></span></label></li>`).join('')}</ul>`
+    : '<div class="muted small">Сторонних .asi нет.</div>';
+  h += '</div>';
+  $('#tr-out').innerHTML = h;
+  const bad = (c.found ? 1 : 0) + ml.scripts.filter((s) => s.died).length;
+  setStatus(st, bad ? 'Ниже — что нашлось и что с этим делать.' : 'Серьёзных проблем в журналах нет.', bad ? '' : 'ok');
+  if ($('#tr-logview').hidden === false) drawMlLog();
+  if (scroll) $('#tr-card').scrollIntoView({ block: 'start' });
+}
+function drawMlLog() {
+  const l = (trLast && trLast.ml.tail) || [];
+  $('#tr-logview').innerHTML = l.length ? l.map((x) => (/\((error|exception)\)/.test(x) ? `<span class="e">${esc(x)}</span>` : esc(x))).join('\n') : 'Журнал MoonLoader пуст или его нет.';
+  $('#tr-logview').scrollTop = 1e9;
+}
+$('#tr-run').addEventListener('click', () => runTroubles());
+$('#tr-log').addEventListener('click', async () => {
+  const v = $('#tr-logview');
+  v.hidden = !v.hidden;
+  $('#tr-log').textContent = v.hidden ? 'Журнал MoonLoader' : 'Скрыть журнал';
+  if (!v.hidden) { if (!trLast) await runTroubles(); drawMlLog(); }
+});
+$('#tr-out').addEventListener('click', async (e) => {
+  const a = e.target.closest('[data-tr-act]')?.dataset.trAct, off = e.target.closest('[data-tr-off]')?.dataset.trOff;
+  if (a === 'files') { document.querySelector('.tab[data-tab="files"]').click(); $('#chk-all')?.scrollIntoView({ block: 'center' }); runScan(false); }
+  else if (a === 'safe') { document.querySelector('.tab[data-tab="home"]').click(); $('#play-safe').click(); }
+  else if (a === 'mods') $('#tr-mods').scrollIntoView({ block: 'center' });
+  else if (off) {
+    if (!await ask(`Отключить скрипт ${off}? Файл получит окончание .off, включить обратно можно во вкладке «Сборки».`, 'Отключить')) return;
+    try { await invoke('script_toggle', { dir: state.settings.game_dir, file: off, on: false }); toast('tr', 'ok', 'Скрипт отключён', off, null, 4000); runTroubles(); }
+    catch (err) { toast('tr', 'err', 'Не получилось', String(err)); }
+  }
+});
+$('#tr-out').addEventListener('change', async (e) => {
+  const f = e.target.dataset.trMod;
+  if (!f) return;
+  try { await invoke('mod_toggle', { dir: null, file: f, on: e.target.checked }); toast('tr', 'ok', e.target.checked ? 'Мод включён' : 'Мод отключён', f, null, 3000); runTroubles(); }
+  catch (err) { e.target.checked = !e.target.checked; toast('tr', 'err', 'Не получилось', String(err)); }
+});
+
+// ---------- сборка одним файлом ----------
+let xferOn = false;
+if (T) T.event.listen('xfer-progress', ({ payload: [stage, done, total] }) => {
+  const st = $('#xfer-status');
+  if (!st) return;
+  const pct = total ? Math.round(done / total * 100) : 0;
+  const what = { scan: 'Сверяю сборку с файлами Аризоны', pack: 'Упаковываю', copy: 'Копирую сборку-основу', unpack: 'Распаковываю моды', download: 'Скачиваю с GitHub' }[stage] || stage;
+  const amount = stage === 'scan' ? `${done} из ${total} файлов` : `${fmtSize(done)} из ${fmtSize(total)}${speedOf('x' + stage, done, total)}`;
+  setStatus(st, `${what}: ${amount}`);
+  $('#xfer-bar') && ($('#xfer-bar').style.width = pct + '%');
+});
+const xferProg = '<div class="progress"><div class="progress-bar" id="xfer-bar"></div></div><div class="status" id="xfer-status"></div>';
+
+async function exportDialog(id) {
+  const b = state.settings.builds.find((x) => x.id === id);
+  if (!b || needNet()) return;
+  modal(`Поделиться сборкой «${b.name}»`, `<div class="xfer">
+    <p class="muted small">Лаунчер соберёт в один файл .arzbuild только моды: скрипты, .asi, изменённые файлы игры. Саму игру друг поставит с официального CDN Аризоны. Файл можно отправить в Telegram или выложить в каталог сборок.</p>
+    <label class="field"><span>Автор (покажется у друга)</span><input id="xf-author" class="input" maxlength="40" value="${esc(currentNick())}"></label>
+    <label class="opt"><span class="switch"><input type="checkbox" id="xf-changed" checked><span></span></span><span class="opt-label">Изменённые файлы игры<div class="opt-key">моды, которые заменяют файлы Аризоны. Сначала обновите сборку, иначе сюда попадут и устаревшие файлы игры</div></span></label>
+    <label class="opt"><span class="switch"><input type="checkbox" id="xf-config"><span></span></span><span class="opt-label">Настройки скриптов (moonloader/config)<div class="opt-key">там бывают пароли от автологина — включайте, только если уверены</div></span></label>
+    <div class="row gap"><button class="btn btn-accent" id="xf-go">Сохранить файл…</button><button class="btn" id="xf-stop" hidden>Остановить</button></div>
+    ${xferProg}</div>`);
+  const plan = async () => {
+    setStatus($('#xfer-status'), 'Считаю, что войдёт в файл…');
+    try {
+      const p = await invoke('build_export_plan', { id, withConfig: $('#xf-config').checked, withChanged: $('#xf-changed').checked });
+      setStatus($('#xfer-status'), p.files ? `В файл войдёт: файлов ${p.files}, ${fmtSize(p.bytes)}${p.changed ? `, из них изменённых файлов игры ${p.changed}` : ''}, скриптов ${p.scripts}. Если в скриптах прописаны ваши пароли, сначала уберите их.` : 'В сборке нет модов: она совпадает с чистой игрой.', p.files ? '' : 'err');
+      $('#xf-go').disabled = !p.files;
+    } catch (e) { setStatus($('#xfer-status'), String(e), 'err'); }
+  };
+  $('#xf-changed').onchange = plan; $('#xf-config').onchange = plan;
+  $('#xf-stop').onclick = () => invoke('build_copy_cancel');
+  $('#xf-go').onclick = async () => {
+    const path = await T.dialog.save({ title: 'Сохранить сборку', defaultPath: `${b.name}.arzbuild`, filters: [{ name: 'Сборка arz-wiki launcher', extensions: ['arzbuild'] }] });
+    if (!path) return;
+    $('#xf-go').disabled = true; $('#xf-stop').hidden = false; xferOn = true;
+    try {
+      const n = await invoke('build_export', { id, path, withConfig: $('#xf-config').checked, withChanged: $('#xf-changed').checked, author: $('#xf-author').value });
+      setStatus($('#xfer-status'), `Готово: ${fmtSize(n)}. Файл: ${path}`, 'ok');
+      $('#xfer-bar').style.width = '100%';
+      toast('xfer', 'ok', 'Сборка сохранена в файл', 'Отправьте его другу: он нажмёт «Импорт из файла» во вкладке «Сборки».', null, 10000);
+    } catch (e) { setStatus($('#xfer-status'), String(e), 'err'); $('#xf-go').disabled = false; }
+    $('#xf-stop').hidden = true; xferOn = false;
+  };
+  plan();
+}
+
+async function importDialog(path, from = '') {
+  let i;
+  try { i = await invoke('build_import_info', { path }); } catch (e) { toast('xfer', 'err', 'Файл сборки не открылся', String(e)); return; }
+  const bl = state.settings.builds || [], act = activeBuild();
+  if (!bl.length) { toast('xfer', 'err', 'Сначала нужна игра', 'Добавьте сборку с чистой игрой или установите игру с нуля — моды ставятся поверх неё.'); return; }
+  const opts = bl.map((b) => `<option value="${esc(b.id)}" ${act && act.id === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
+  const m = i.meta;
+  modal(`Сборка «${m.name}»`, `<div class="xfer">
+    <p class="small">${m.author ? `Автор: <b>${esc(m.author)}</b> · ` : ''}${from ? `${esc(from)} · ` : ''}файлов: ${i.files}, ${fmtSize(i.bytes)}, скриптов: ${i.scripts}${m.created ? ` · ${esc(m.created)}` : ''}${m.new_textures ? ' · новые текстуры' : ''}</p>
+    ${m.note ? `<p class="muted small">${esc(m.note)}</p>` : ''}
+    ${i.programs.length ? `<div class="warn-box"><b>В сборке есть программы (${i.programs.length}):</b> .asi, .dll и подобные. Они запускаются вместе с игрой и могут украсть аккаунт, если автор недобросовестный. Ставьте, только если доверяете автору.<div class="xfer-progs">${i.programs.map(esc).join('<br>')}</div></div>` : ''}
+    <label class="opt"><input type="radio" name="xf-mode" value="new" checked> <span class="opt-label">Новая сборка — копия выбранной, моды кладутся в копию</span></label>
+    <label class="opt"><input type="radio" name="xf-mode" value="into"> <span class="opt-label">Поверх выбранной сборки (её файлы заменятся)</span></label>
+    <div class="row gap"><label class="field grow"><span>Основа</span><select id="xf-base" class="input">${opts}</select></label>
+      <label class="field grow"><span>Название новой сборки</span><input id="xf-name" class="input" maxlength="40" value="${esc(m.name)}"></label></div>
+    <div class="row gap"><button class="btn btn-accent" id="xf-imp">Установить</button><button class="btn" id="xf-stop" hidden>Остановить</button></div>
+    ${xferProg}</div>`);
+  $$('input[name="xf-mode"]').forEach((r) => (r.onchange = () => { $('#xf-name').disabled = $('input[name="xf-mode"]:checked').value === 'into'; }));
+  $('#xf-stop').onclick = () => invoke('build_copy_cancel');
+  $('#xf-imp').onclick = async () => {
+    const into = $('input[name="xf-mode"]:checked').value === 'into';
+    const base = $('#xf-base').value;
+    if (into && !await ask(`Поставить моды поверх сборки «${bl.find((b) => b.id === base)?.name}»? Совпадающие файлы заменятся, отменить это нельзя.`, 'Поставить')) return;
+    $('#xf-imp').disabled = true; $('#xf-stop').hidden = false; xferOn = true;
+    try {
+      const s = await invoke('build_import', { path, base, name: $('#xf-name').value, into: into ? base : null });
+      state.settings.builds = s.builds; renderBuilds();
+      setStatus($('#xfer-status'), into ? 'Моды поставлены.' : 'Готово: новая сборка появилась в списке. Выберите её, чтобы играть.', 'ok');
+      $('#xfer-bar').style.width = '100%';
+      toast('xfer', 'ok', `Сборка «${m.name}» установлена`, into ? 'Моды поставлены поверх сборки.' : 'Она в списке «Мои сборки».', null, 8000);
+    } catch (e) { setStatus($('#xfer-status'), String(e), 'err'); $('#xf-imp').disabled = false; }
+    $('#xf-stop').hidden = true; xferOn = false;
+  };
+}
+$('#build-import').addEventListener('click', async () => {
+  const p = await T.dialog.open({ title: 'Файл сборки', filters: [{ name: 'Сборка arz-wiki launcher', extensions: ['arzbuild'] }] });
+  if (p) importDialog(p);
+});
+$('#build-list').addEventListener('click', (e) => { const id = e.target.closest('[data-b-exp]')?.dataset.bExp; if (id) exportDialog(id); });
+
+// ---------- каталог сборок игроков (GitHub, метка arz-wiki-build) ----------
+let catLoaded = false;
+async function loadCatalog(force = false) {
+  const g = $('#cat-grid');
+  if (SAVER) { g.innerHTML = '<div class="muted">Каталог недоступен: включена экономия трафика.</div>'; return; }
+  g.innerHTML = '<div class="muted">Загрузка…</div>';
+  let l;
+  try { l = await invoke('catalog_list', { force }); catLoaded = true; } catch (e) { g.innerHTML = `<div class="muted">Каталог не загрузился: ${esc(e)}</div>`; return; }
+  g.innerHTML = l.length ? l.map((x) => `<div class="news-card cat-card">
+      <div class="news-cover"><img src="${esc(x.image)}" alt="" loading="lazy"></div>
+      <div class="news-body"><div class="news-title">${esc(x.name)}</div>
+        <div class="cat-meta">${x.avatar ? `<img src="${esc(x.avatar)}" alt="">` : ''}<span>${esc(x.owner)}</span><span>★ ${x.stars}</span><span>${esc(new Date(x.updated).toLocaleDateString('ru'))}</span></div>
+        ${x.description ? `<div class="cat-desc">${esc(x.description)}</div>` : ''}
+        <div class="cat-btns"><button class="btn btn-accent" data-cat="${esc(x.repo)}">Установить</button><button class="btn" data-url="${esc(x.url)}">GitHub ↗</button></div></div></div>`).join('')
+    : '<div class="muted">Пока никто не выложил сборку. Станьте первым: «Поделиться» у своей сборки → выложите файл на GitHub с меткой arz-wiki-build.</div>';
+}
+$('#cat-refresh').addEventListener('click', () => loadCatalog(true));
+document.querySelector('.tab[data-tab="files"]').addEventListener('click', () => { if (!catLoaded) loadCatalog(); });
+$('#cat-grid').addEventListener('click', async (e) => {
+  const repo = e.target.closest('[data-cat]')?.dataset.cat;
+  if (!repo || xferOn) return;
+  const btn = e.target.closest('[data-cat]');
+  btn.disabled = true;
+  modal(`Сборка ${repo}`, `<div class="xfer"><div class="warn-box"><b>Сборку выложил игрок, мы её не проверяли.</b> Сначала скачаю файл и покажу, что внутри, — ставить или нет, решите сами.</div>${xferProg}</div>`);
+  try { const p = await invoke('catalog_fetch', { repo }); importDialog(p, `github.com/${repo}`); }
+  catch (err) { setStatus($('#xfer-status'), String(err), 'err'); }
+  btn.disabled = false;
+});

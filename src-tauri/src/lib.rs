@@ -2,6 +2,7 @@ mod credentials;
 mod extras;
 mod install;
 mod launch;
+mod mods;
 mod news;
 mod scripts;
 mod self_update;
@@ -647,6 +648,211 @@ async fn game_update_check(st: State<'_, SettingsState>, net: State<'_, Net>, ca
     Ok(Some(GameUpdate { files: rep.changed.len(), bytes: rep.download_bytes, paths: rep.changed.into_iter().map(|c| c.path).collect() }))
 }
 
+// ---------- журнал MoonLoader, вылеты, сторонние моды ----------
+/// Официальные имена в корне игры: из списка CDN, если он уже скачан, иначе встроенный список .asi.
+fn official_root(cache: &ManifestCache) -> std::collections::HashSet<String> {
+    let mut set: std::collections::HashSet<String> = mods::OFFICIAL_ASI.iter().map(|s| s.to_string()).collect();
+    if let Some((_, _, list)) = cache.0.lock().unwrap().as_ref() {
+        set.extend(list.iter().filter(|e| !e.path.contains('/')).map(|e| e.path.to_lowercase()));
+    }
+    set
+}
+
+#[derive(serde::Serialize)]
+struct Troubles {
+    ml: mods::MlLog,
+    crash: mods::Crash,
+    mods: Vec<mods::RootMod>,
+}
+
+#[tauri::command]
+fn troubles(st: State<SettingsState>, cache: State<ManifestCache>, dir: Option<String>) -> Result<Troubles, String> {
+    let d = work_dir(&cur(&st), &dir)?;
+    let off = official_root(&cache);
+    Ok(Troubles { ml: mods::ml_log(&d), crash: mods::last_crash(&d, &off), mods: mods::root_mods(&d, &off) })
+}
+
+#[tauri::command]
+fn mod_toggle(st: State<SettingsState>, dir: Option<String>, file: String, on: bool) -> Result<(), String> {
+    mods::mod_toggle(&work_dir(&cur(&st), &dir)?, &file, on)
+}
+
+// ---------- сборка одним файлом и каталог ----------
+#[derive(serde::Serialize)]
+struct ExportPlan {
+    files: usize,
+    bytes: u64,
+    changed: usize,
+    changed_bytes: u64,
+    config: bool,
+    scripts: usize,
+}
+
+async fn export_picks(app: &AppHandle, net: &Net, cache: &ManifestCache, s: &Settings, b: &Build, with_config: bool, with_changed: bool) -> Result<Vec<mods::Pick>, String> {
+    let (base, list) = get_manifest(net, cache, s).await?;
+    let dir = std::path::PathBuf::from(b.dir.trim());
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let emit = |p: updater::Progress| { let _ = app.emit("xfer-progress", ("scan", p.done, p.total)); };
+        // файлы клиента Аризоны (check: core.asi, samp.dll, gta_sa.exe, лимиты) не берём: официальный лаунчер
+        // всё равно вернёт их, а старая версия из необновлённой сборки ломает игру у друга
+        let client: std::collections::HashSet<String> = list.iter().filter(|e| e.kind == updater::Kind::Check).map(|e| e.path.to_lowercase()).collect();
+        let changed: std::collections::HashSet<String> = if with_changed {
+            updater::scan(&emit, &dir, &list, false, &base).changed.into_iter()
+                .filter(|c| c.reason != "нет файла" && c.reason != "старый файл, удалить" && c.size > 0)
+                .map(|c| c.path.to_lowercase()).filter(|p| !client.contains(p)).collect()
+        } else {
+            Default::default()
+        };
+        mods::export_plan(&dir, &list, &changed, with_config, with_changed)
+    }).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn build_export_plan(app: AppHandle, st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, id: String, with_config: bool, with_changed: bool) -> Result<ExportPlan, String> {
+    let s = cur(&st);
+    let b = s.builds.iter().find(|b| b.id == id).ok_or("Сборка не найдена")?.clone();
+    let picks = export_picks(&app, &net, &cache, &s, &b, with_config, with_changed).await?;
+    let l = |p: &&mods::Pick| p.path.to_lowercase();
+    Ok(ExportPlan {
+        files: picks.len(),
+        bytes: picks.iter().map(|p| p.size).sum(),
+        changed: picks.iter().filter(|p| p.changed).count(),
+        changed_bytes: picks.iter().filter(|p| p.changed).map(|p| p.size).sum(),
+        config: std::path::Path::new(b.dir.trim()).join("moonloader").join("config").is_dir(),
+        scripts: picks.iter().filter(|p| { let x = l(p); x.starts_with("moonloader/") && (x.ends_with(".lua") || x.ends_with(".luac")) }).count(),
+    })
+}
+
+#[tauri::command]
+async fn build_export(app: AppHandle, st: State<'_, SettingsState>, net: State<'_, Net>, cache: State<'_, ManifestCache>, cs: State<'_, CopyState>, id: String, path: String, with_config: bool, with_changed: bool, author: String) -> Result<u64, String> {
+    use std::sync::atomic::Ordering;
+    let s = cur(&st);
+    let b = s.builds.iter().find(|b| b.id == id).ok_or("Сборка не найдена")?.clone();
+    if cs.busy.swap(true, Ordering::SeqCst) {
+        return Err("Уже идёт копирование или выгрузка другой сборки".into());
+    }
+    cs.cancel.store(false, Ordering::SeqCst);
+    let run = async {
+        let picks = export_picks(&app, &net, &cache, &s, &b, with_config, with_changed).await?;
+        if picks.is_empty() {
+            return Err("В сборке нет модов: она совпадает с чистой игрой".to_string());
+        }
+        let meta = mods::Meta {
+            format: 1,
+            name: b.name.clone(),
+            note: b.note.clone(),
+            author: author.trim().chars().take(40).collect(),
+            created: chrono_today(),
+            launcher: env!("CARGO_PKG_VERSION").into(),
+            new_textures: s.opt("new_textures"),
+        };
+        let (dir, out, cancel, app2) = (std::path::PathBuf::from(b.dir.trim()), std::path::PathBuf::from(&path), cs.cancel.clone(), app.clone());
+        tokio::task::spawn_blocking(move || {
+            let emit = |d: u64, t: u64| { let _ = app2.emit("xfer-progress", ("pack", d, t)); };
+            mods::export_zip(&dir, &picks, &meta, &out, &cancel, &emit)
+        }).await.map_err(|e| e.to_string())?
+    };
+    let r = run.await;
+    cs.busy.store(false, Ordering::SeqCst);
+    r
+}
+
+fn chrono_today() -> String {
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
+#[tauri::command]
+fn build_import_info(path: String) -> Result<mods::ImportInfo, String> {
+    mods::import_info(Path::new(&path))
+}
+
+/// Ставит сборку из файла: into = id сборки — поверх неё; иначе делает копию сборки base и кладёт моды в копию.
+#[tauri::command]
+async fn build_import(app: AppHandle, st: State<'_, SettingsState>, cs: State<'_, CopyState>, path: String, base: String, name: String, into: Option<String>) -> Result<Settings, String> {
+    use std::sync::atomic::Ordering;
+    let info = mods::import_info(Path::new(&path))?;
+    let s = cur(&st);
+    if cs.busy.swap(true, Ordering::SeqCst) {
+        return Err("Уже идёт копирование другой сборки".into());
+    }
+    cs.cancel.store(false, Ordering::SeqCst);
+    let (cancel, app2, file) = (cs.cancel.clone(), app.clone(), std::path::PathBuf::from(&path));
+    let target = match &into {
+        Some(id) => Ok((s.builds.iter().find(|b| &b.id == id).ok_or("Сборка не найдена")?.dir.trim().to_string(), None)),
+        None => {
+            let from = s.builds.iter().find(|b| b.id == base).ok_or("Выберите сборку, на основе которой ставить").cloned();
+            from.and_then(|f| {
+                let nm = if name.trim().is_empty() { info.meta.name.clone() } else { name.trim().to_string() };
+                let folder = extras::folder_name(&nm);
+                if folder.is_empty() {
+                    return Err("Дайте сборке название".into());
+                }
+                let parent = Path::new(f.dir.trim()).parent().ok_or("Неверная папка сборки")?.to_path_buf();
+                Ok((parent.join(folder).to_string_lossy().to_string(), Some((nm, f))))
+            })
+        }
+    };
+    let run = async {
+        let (dir, fresh) = target?;
+        let d = std::path::PathBuf::from(&dir);
+        let fresh2 = fresh.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            if let Some((_, f)) = &fresh2 {
+                let emit = |done: u64, total: u64, _: &str| { let _ = app2.emit("xfer-progress", ("copy", done, total)); };
+                extras::copy_build(Path::new(f.dir.trim()), &d, &cancel, &emit)?;
+            }
+            let emit = |done: u64, total: u64| { let _ = app2.emit("xfer-progress", ("unpack", done, total)); };
+            let r = mods::import_unpack(&file, &d, &cancel, &emit);
+            if r.is_err() && fresh2.is_some() {
+                let _ = std::fs::remove_dir_all(&d); // своя новая папка: не оставляем полусборку
+            }
+            r.map(|_| ())
+        }).await.map_err(|e| e.to_string())??;
+        let mut s = cur(&st);
+        if let Some((nm, f)) = fresh {
+            let note = if info.meta.author.is_empty() { info.meta.note.clone() } else { format!("{} (автор: {})", info.meta.note, info.meta.author).trim().to_string() };
+            s.builds.push(Build { id: new_id(), name: nm, dir, note, parent: f.name, sets: vec![] });
+        }
+        st.save(&s)?;
+        *st.data.lock().unwrap() = s.clone();
+        Ok(s)
+    };
+    let r = run.await;
+    cs.busy.store(false, Ordering::SeqCst);
+    r
+}
+
+/// Каталог сборок игроков: репозитории GitHub с меткой arz-wiki-build. Список держим 30 минут.
+struct Catalog(Mutex<Option<(std::time::Instant, Vec<mods::CatalogItem>)>>);
+
+#[tauri::command]
+async fn catalog_list(net: State<'_, Net>, cat: State<'_, Catalog>, force: bool) -> Result<Vec<mods::CatalogItem>, String> {
+    if !force {
+        if let Some((t, l)) = cat.0.lock().unwrap().as_ref() {
+            if t.elapsed() < std::time::Duration::from_secs(1800) {
+                return Ok(l.clone());
+            }
+        }
+    }
+    let l = mods::catalog(net.c()?).await?;
+    *cat.0.lock().unwrap() = Some((std::time::Instant::now(), l.clone()));
+    Ok(l)
+}
+
+/// Скачивает файл сборки из последнего выпуска автора. Возвращает путь к файлу.
+#[tauri::command]
+async fn catalog_fetch(app: AppHandle, net: State<'_, Net>, repo: String) -> Result<String, String> {
+    let a = mods::latest_asset(net.c()?, &repo).await?;
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("catalog");
+    let to = dir.join(format!("{}.arzbuild", repo.replace('/', "__")));
+    let emit = |d: u64, t: u64| { let _ = app.emit("xfer-progress", ("download", d, t)); };
+    mods::download(net.c()?, &a, &to, &emit).await?;
+    Ok(to.to_string_lossy().to_string())
+}
+
 // ---------- установка игры с нуля ----------
 #[derive(serde::Serialize)]
 struct InstallInfo {
@@ -992,6 +1198,7 @@ pub fn run() {
             let synced = std::fs::read(&sync_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
             app.manage(GameSync { etag: Mutex::new(String::new()), synced: Mutex::new(synced), path: sync_path });
             app.manage(AdUrls(Mutex::new(vec![])));
+            app.manage(Catalog(Mutex::new(None)));
             app.manage(CopyState { cancel: Default::default(), busy: Default::default() });
             register_toast_app(&dir);
             if installer {
@@ -1048,6 +1255,14 @@ pub fn run() {
             get_settings,
             saver_set,
             game_state,
+            troubles,
+            mod_toggle,
+            build_export_plan,
+            build_export,
+            build_import_info,
+            build_import,
+            catalog_list,
+            catalog_fetch,
             game_update_check,
             just_installed,
             save_settings,

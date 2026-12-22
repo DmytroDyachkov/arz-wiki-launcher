@@ -150,6 +150,14 @@
             <ul class="diag-list" id="diag-list"></ul>
             <div class="status" id="diag-status">Проверка идёт по активной сборке.</div>
           </div>
+          <div class="card" id="tr-card">
+            <div class="card-head"><span>Вылеты и ошибки скриптов</span>
+              <span class="help" data-help="Лаунчер читает журнал вылетов игры (папка crashlog) и журнал MoonLoader активной сборки и подсказывает, что виновато: скрипт, сторонний мод или неполное обновление игры. Ничего не меняет, пока вы сами не нажмёте «Отключить».">?</span></div>
+            <div class="row gap"><button class="btn btn-blue" id="tr-run">Разобрать</button><button class="btn" id="tr-log">Журнал MoonLoader</button></div>
+            <div id="tr-out"></div>
+            <pre class="ml-log" id="tr-logview" hidden></pre>
+            <div class="status" id="tr-status">Разбор идёт по активной сборке.</div>
+          </div>
         </section>
 
         <section class="page" id="page-gallery">
@@ -195,7 +203,7 @@
 
         <!-- Файлы игры -->
         <section class="page" id="page-files">
-          <div class="page-head"><h2>Сборки игры</h2><button class="btn btn-accent" id="build-add">＋ Добавить сборку</button></div>
+          <div class="page-head"><h2>Сборки игры</h2><div class="row gap"><button class="btn" id="build-import" title="Поставить сборку из файла .arzbuild, который вам прислали">Импорт из файла</button><button class="btn btn-accent" id="build-add">＋ Добавить сборку</button></div></div>
           <p class="lead">Сборка — это отдельная папка с игрой. Держите несколько: зимнюю, летнюю, для слабого ПК — и переключайтесь в один клик, как между аккаунтами. Новую сборку проще всего сделать форком: кнопка «Форк» скопирует папку игры целиком, а моды и скрипты в копии меняйте как угодно.</p>
           <div class="two-col">
             <div class="card">
@@ -219,6 +227,12 @@
               <div class="progress" id="copy-prog" hidden><div class="progress-bar" id="copy-bar"></div></div>
               <div class="status" id="build-status"></div>
             </div>
+          </div>
+          <div class="card" id="cat-card">
+            <div class="card-head"><span>Каталог сборок игроков</span><button class="link-btn" id="cat-refresh">Обновить</button></div>
+            <div class="warn-box"><b>Сборки выкладывают сами игроки, мы их не проверяем.</b> В модах (.asi, .dll, .cs) и скриптах бывают вирусы и стилеры аккаунтов. Ставьте сборки только от авторов, которым доверяете, и проверяйте подозрительные файлы на <a data-url="https://www.virustotal.com/">VirusTotal</a>. Игра при установке берётся с официального CDN Аризоны, из сборки приходят только моды.</div>
+            <div class="news-grid cat-grid" id="cat-grid"><div class="muted">Откройте вкладку, и каталог загрузится.</div></div>
+            <div class="status" id="cat-status">Хотите добавить свою сборку? Нажмите «Поделиться» у сборки и выложите файл на GitHub — <a data-url="https://github.com/DmytroDyachkov/arz-wiki-launcher#каталог-сборок">как это сделать</a>.</div>
           </div>
           <div class="card" id="ins-card">
             <div class="card-head"><span>Установить игру с нуля</span>
