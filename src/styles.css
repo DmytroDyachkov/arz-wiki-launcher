@@ -790,3 +790,5 @@ body.simple .home-events { display: block; }
 .stat-cols .scr-list li:hover { background: none; }
 .stat-cols .scr-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #stat-card { margin-top: 14px; }
+/* сборка, на которую сейчас упадёт файл */
+#build-list .acc.drop-on { outline: 2px solid var(--acc); outline-offset: 4px; border-radius: 8px; background: var(--card-2); }

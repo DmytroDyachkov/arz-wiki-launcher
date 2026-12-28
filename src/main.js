@@ -723,6 +723,7 @@ function renderBuilds() {
       ${buildIc(b)}
       <div class="acc-info"><b>${esc(b.name)}${act && act.id === b.id ? ' <span class="news-tag new">активна</span>' : ''}</b><span class="muted small" title="${esc(b.dir)}">${b.parent ? `форк от «${esc(b.parent)}» · ` : ''}${esc(b.dir)}</span></div>
       ${act && act.id === b.id ? '' : `<button class="btn btn-accent" data-b-use="${esc(b.id)}">Выбрать</button>`}
+      <button class="btn" data-b-drop="${esc(b.id)}" title="Поставить в эту сборку скачанный архив или скрипт. Можно и просто перетащить файл сюда">＋ Скрипт</button>
       <button class="btn" data-b-ml="${esc(b.id)}" title="Открыть папку moonloader этой сборки — сюда кладут Lua-скрипты">moonloader</button>
       <button class="btn" data-b-exp="${esc(b.id)}" title="Сохранить моды этой сборки в один файл .arzbuild — чтобы отправить другу или выложить в каталог">Поделиться</button>
       <button class="btn" data-b-fork="${esc(b.id)}" title="Сделать копию этой сборки в новой папке. Потом меняйте в копии моды и скрипты, исходная не пострадает">Форк</button>
@@ -1085,6 +1086,10 @@ $('#shots-reload').addEventListener('click', () => { loadShots(); });
 
 // ---------- что нового ----------
 const CHANGELOG = [
+  ['0.8.0', ['Скрипт или мод ставится перетаскиванием: бросьте скачанный архив или сам файл на сборку, и лаунчер разложит всё по папкам. Понимает zip, rar, 7z, .lua, .luac, .cs, .asi и .sf.',
+    'Если в архиве несколько вариантов или непонятно, куда класть файл, лаунчер спросит. Настройки скриптов не затираются, старая версия уходит в точку отката.',
+    'Бросили мимо карточки: лаунчер спросит, в какую сборку ставить, или поставит сразу во все. Если сборка одна, поставит в неё без вопросов.',
+    'То же без перетаскивания: кнопка «＋ Скрипт» у сборки.']],
   ['0.7.1', ['В блоке «Акции и события» больше нет строки «новый сервер»: метка из API Аризоны означает «рекомендуем новичкам», а не новый сервер.']],
   ['0.7.0', ['Уведомление Windows о новой версии скрипта. Щелчок открывает страницу скрипта на arz-wiki.com. Сам лаунчер скрипты не обновляет.',
     'Блок «Акции и события» на главной: x2 и x4 и новости об ивентах и обновлениях. Уведомления об акциях теперь приходят и по избранным серверам.',
@@ -2253,3 +2258,189 @@ $('#stat-period').addEventListener('click', (e) => {
 document.querySelector('.tab[data-tab="accounts"]').addEventListener('click', () => drawStats());
 setInterval(() => checkScripts(false, true), 6 * 3600000);
 setInterval(() => { if (!SAVER) loadFeed().catch(() => {}); }, 3600000);
+
+// ---------- файл или архив, брошенный на сборку ----------
+const DROP_EXT = ['zip', 'rar', '7z', 'lua', 'luac', 'cs', 'cleo', 'asi', 'sf'];
+const JUA_URL = 'https://arz-wiki.com/importantjua-luac/';
+const buildById = (id) => (state.settings.builds || []).find((b) => b.id === id);
+const dropBase = (p) => p.split('/').pop();
+const dropVer = (r) => (r.state === 'replace' && (r.old || r.new) ? `${r.old || 'без версии'} → ${r.new || 'без версии'}` : r.new);
+let dropRun = 0, dropOn = false;
+
+// sure — сборка уже ясна (бросили на карточку или она одна), переспрашивать её не нужно
+async function dropFiles(paths, id, sure) {
+  if (dropOn || !paths.length) return;
+  if (paths.some((p) => /\.arzbuild$/i.test(p))) {
+    if (paths.length === 1) importDialog(paths[0]);
+    else toast('drop', 'info', 'Файлы сборок ставятся по одному', 'Бросьте один файл .arzbuild.');
+    return;
+  }
+  const b = buildById(id) || activeBuild() || (state.settings.builds || [])[0];
+  if (!b) { toast('drop', 'err', 'Сначала добавьте сборку', 'Скрипт ставится в папку с игрой: укажите её или скачайте игру с нуля.', { label: 'Добавить', run: buildAdd }); return; }
+  const run = ++dropRun;
+  await invoke('drop_clean').catch(() => {});
+  toast('drop', 'info', 'Смотрю, что внутри…', '', null, 0);
+  let plan;
+  try { plan = await invoke('drop_plan', { id: b.id, paths, answers: {} }); } catch (e) { toast('drop', 'err', 'Файл не установлен', String(e)); return; }
+  if (run !== dropRun) return;
+  toastHide('drop');
+  const bad = plan.packs.filter((p) => p.error);
+  if (bad.length === plan.packs.length) { toast('drop', 'err', bad.length > 1 ? 'Файлы не установлены' : `«${bad[0].name}» не установлен`, bad.map((p) => (bad.length > 1 ? `${p.name}: ` : '') + p.error).join(' '), null, 15000); return; }
+  if (sure && buildById(id) && !plan.ask && !bad.length) dropInstall(paths, [b.id], {});
+  else dropDialog(paths, b.id, {}, plan);
+}
+
+function dropPackHtml(p) {
+  if (p.error) return `<div class="warn-box"><b>${esc(p.name)}</b><br>${esc(p.error)}</div>`;
+  const by = {};
+  p.rows.filter((r) => !r.service).forEach((r) => { const d = r.dest.includes('/') ? r.dest.split('/')[0] : 'папка игры'; (by[d] = by[d] || []).push(r); });
+  const mark = (r) => (r.state === 'same' ? 'уже стоит' : r.state === 'keep' ? 'настройки не трону' : r.down ? 'старее вашей' : r.game && r.state === 'replace' ? 'заменит файл игры' : r.state === 'replace' ? 'заменит старый' : 'новый');
+  const main = (r) => r.name || r.new || r.state !== 'new' || r.dest.split('/').length < 3;
+  const rows = Object.entries(by).map(([d, l]) => {
+    const show = l.filter(main).slice(0, 8), rest = l.length - show.length;
+    return show.map((r) => `<li class="${r.down ? 'upd' : ''}"><span class="scr-name" title="${esc(r.dest)}">${esc(d)} › ${esc(dropBase(r.dest))}</span><span class="scr-ver">${esc(dropVer(r))}</span><span class="scr-ver">${mark(r)}</span></li>`).join('')
+      + (rest ? `<li><span class="scr-name">${esc(d)} › ${show.length ? 'ещё ' : ''}файлов: ${rest}</span></li>` : '');
+  }).join('');
+  const jua = p.rows.filter((r) => r.service && r.state !== 'same');
+  return `<h3>${esc(p.name)}</h3>
+    ${p.choices.map((c) => `<p class="small"><b>${esc(c.title)}</b><br><span class="muted">${esc(c.hint)}</span></p>
+      ${c.options.map((o) => `<label class="opt"><input type="radio" name="${esc(c.id)}" value="${esc(o.id)}" ${c.pick === o.id ? 'checked' : ''}> <span class="opt-label">${esc(o.label)}${o.hint ? `<br><span class="opt-key">${esc(o.hint)}</span>` : ''}</span></label>`).join('')}`).join('')}
+    ${rows ? `<ul class="scr-list">${rows}</ul>` : ''}
+    ${jua.length ? `<p class="muted small">Вместе со скриптом встанет ${jua.map((r) => esc(dropBase(r.dest))).join(', ')}: его кладёт в архивы сайт. <a href="#" data-url="${JUA_URL}">Что он отправляет</a></p>` : ''}
+    ${p.notes.length ? `<details class="scr-off"><summary>Не ставлю файлов: ${p.notes.length}</summary><ul class="scr-list">${p.notes.slice(0, 40).map((n) => `<li><span class="scr-name" title="${esc(n.file)}">${esc(dropBase(n.file))}</span><span class="scr-ver">${esc(n.why)}</span></li>`).join('')}</ul></details>` : ''}`;
+}
+
+function dropDialog(paths, id, answers, plan) {
+  const l = state.settings.builds || [];
+  const draw = () => {
+    const top = $('#modal-body').scrollTop, was = !$('#modal').hidden;
+    modal('Установка в сборку', `<div class="xfer" id="drop-dlg">
+      <label class="field" ${l.length < 2 ? 'hidden' : ''}><span>В какую сборку ставить</span><select id="drop-to" class="input">${l.map((b) => `<option value="${esc(b.id)}" ${b.id === id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>
+      ${plan.packs.map(dropPackHtml).join('')}
+      <div class="row gap modal-foot"><button class="btn btn-accent" id="drop-go">Установить</button>${l.length > 1 ? '<button class="btn" id="drop-all">Во все сборки</button>' : ''}<button class="btn" id="drop-no">Отмена</button></div></div>`);
+    if (was) $('#modal-body').scrollTop = top;
+    const ready = plan.packs.some((p) => p.rows.some((r) => !r.service)) && !plan.packs.some((p) => p.choices.some((c) => !c.pick));
+    $$('#drop-go, #drop-all').forEach((x) => { x.disabled = !ready; });
+    $('#drop-to').onchange = (e) => { id = e.target.value; answers = {}; again(); };
+    $$('#drop-dlg input[type="radio"]').forEach((r) => { r.onchange = () => { answers = { ...answers, [r.name]: r.value }; again(); }; });
+    $('#drop-no').onclick = () => { $('#modal').hidden = true; invoke('drop_clean').catch(() => {}); };
+    const go = (ids) => {
+      // отвечено всё, что видно в окне: совет лаунчера тоже считается выбором игрока
+      const all = { ...answers };
+      plan.packs.forEach((p) => p.choices.forEach((c) => { all[c.id] = c.pick; }));
+      $('#modal').hidden = true;
+      dropInstall(paths, ids, all);
+    };
+    $('#drop-go').onclick = () => go([id]);
+    if ($('#drop-all')) $('#drop-all').onclick = () => go([id, ...l.map((b) => b.id).filter((x) => x !== id)]);
+  };
+  const again = async () => {
+    const run = ++dropRun;
+    $$('#drop-go, #drop-all').forEach((x) => { x.disabled = true; });
+    try { const p = await invoke('drop_plan', { id, paths, answers }); if (run !== dropRun || $('#modal').hidden || !$('#drop-dlg')) return; plan = p; } catch (e) { toast('drop', 'err', 'Не получилось', String(e)); }
+    draw();
+  };
+  draw();
+}
+
+// ids[0] — сборка, которую игрок видел в окне. В остальных сначала смотрим план: если там есть о чём спросить
+// (стоит версия новее, заменится файл игры, свой вопрос по архиву), молча не ставим, а говорим об этом
+async function dropInstall(paths, ids, answers) {
+  if (dropOn) return;
+  dropOn = true;
+  const many = ids.length > 1, ok = [], same = [], ask = [], errs = [];
+  for (const id of ids) {
+    const b = buildById(id);
+    toast('drop', 'info', `Ставлю в «${b.name}»…`, '', null, 0);
+    try {
+      if (id !== ids[0] && (await invoke('drop_plan', { id, paths, answers })).ask) { ask.push(b); continue; }
+      const r = await invoke('drop_install', { id, paths, answers });
+      const rows = r.packs.flatMap((p) => p.rows), own = rows.filter((x) => !x.service);
+      const done = own.filter((x) => x.state === 'new' || x.state === 'replace');
+      (done.length ? ok : same).push({ b, r, rows, own, done });
+    } catch (e) { errs.push({ b, e: String(e) }); }
+  }
+  dropOn = false;
+  const names = (l) => l.map((x) => `«${(x.b || x).name}»`).join(', ');
+  const first = ok[0] || same[0];
+  const left = (ask.length ? ` Не поставлено в ${names(ask)}: там нужно ваше решение.` : '') + errs.map((x) => ` «${x.b.name}»: ${x.e}`).join('');
+  const act = ask.length ? { label: 'Решить', run: () => dropFiles(paths, ask[0].id, false) }
+    : errs.length ? { label: 'Повторить', run: () => (many ? dropFiles(paths, errs[0].b.id, false) : dropInstall(paths, ids, answers)) }
+      : { label: 'Открыть папку', run: () => invoke('build_open_dir', { id: first.b.id, sub: first.r.folder }).catch((e) => toast('ml', 'err', 'Папка не открылась', String(e))) };
+  if (!first) {
+    const one = new Set(errs.map((x) => x.e)).size === 1;
+    toast('drop', 'err', 'Скрипт не установлен', one && !ask.length ? errs[0].e : left.trim(), act, 0);
+  } else if (!ok.length) toast('drop', left ? 'err' : 'info', 'Уже установлено', `В ${names(same)} стоят такие же файлы, менять нечего.${left}`, act, left ? 0 : 10000);
+  else {
+    const { r, rows, own, done } = ok[0];
+    const head = done.filter((x) => x.name || x.new || x.dest.split('/').length < 3);
+    const show = (head.length ? head : done).slice(0, 3);
+    const ver = (x) => (many ? x.new : dropVer(x));
+    const lua = done.filter((x) => /^(moonloader|cleo)\/[^/]+\.(lua|luac|cs)$/i.test(x.dest)).length;
+    const text = `В ${names(ok)}: ` + show.map((x) => `${dropBase(x.dest)}${ver(x) ? ` (${ver(x)})` : ''} → ${x.dest.includes('/') ? x.dest.split('/')[0] : 'папка игры'}`).join('; ')
+      + (done.length > show.length ? ` и ещё файлов: ${done.length - show.length}` : '') + '.'
+      + (same.length ? ` В ${names(same)} уже стоит такой же.` : '')
+      + (own.some((x) => x.state === 'keep') ? ' Ваши настройки не тронуты.' : '')
+      + (rows.some((x) => x.service && x.state !== 'same') ? ' В архиве был importantjua.luac от arz-wiki, он тоже установлен.' : '')
+      + r.packs.filter((p) => p.error).map((p) => ` ${p.name}: ${p.error}`).join('') + left;
+    toast('drop', 'ok', lua > 1 ? 'Скрипты успешно установлены' : lua ? 'Скрипт успешно установлен' : 'Мод успешно установлен', text, act, left ? 0 : 15000);
+  }
+  renderBuilds();
+  checkScripts(false);
+}
+
+$('#build-list').addEventListener('click', async (e) => {
+  const id = e.target.closest('[data-b-drop]')?.dataset.bDrop;
+  if (!id) return;
+  const p = await T.dialog.open({ multiple: true, title: `Что поставить в «${buildById(id).name}»`, filters: [{ name: 'Архив, скрипт или плагин', extensions: DROP_EXT }] });
+  if (p) dropFiles([].concat(p), id, true);
+});
+
+// Перетаскивание из проводника: пути к файлам знает только окно Windows, поэтому событие приходит от Tauri
+let dropBack = null, dropOver = '';
+function dropAt(pos) {
+  const k = window.devicePixelRatio || 1, x = pos.x / k, y = pos.y / k, c = $('.content');
+  const box = c.getBoundingClientRect();
+  if (y > box.bottom - 50) c.scrollTop += 14; else if (y < box.top + 50) c.scrollTop -= 14;
+  return document.elementFromPoint(x, y)?.closest('#build-list [data-b-row]') || null;
+}
+function dropMark(li) {
+  const id = li ? li.dataset.bRow : '-';
+  if (id === dropOver) return;
+  dropOver = id;
+  $$('#build-list .drop-on').forEach((x) => x.classList.remove('drop-on'));
+  if (li) li.classList.add('drop-on');
+  const l = state.settings.builds || [], b = li ? buildById(id) : l.length === 1 ? l[0] : null;
+  if (b) toast('drop', 'info', `Отпустите: поставлю в «${b.name}»`, '', null, 0);
+  else if (l.length) toast('drop', 'info', 'Отпустите файл здесь', 'Спрошу, в какую сборку поставить. Или бросьте сразу на нужную.', null, 0);
+  else toast('drop', 'info', 'Сборок пока нет', 'Сначала добавьте папку с игрой.', null, 0);
+}
+function dropEnd(back) {
+  $$('#build-list .drop-on').forEach((x) => x.classList.remove('drop-on'));
+  dropOver = '';
+  if (back && dropBack) { document.querySelector(`.tab[data-tab="${dropBack.tab}"]`)?.click(); if (dropBack.pane) buildPane(dropBack.pane); }
+  dropBack = null;
+}
+const dropBlocked = () => dropOn || xferOn || !state.settings || !$('#setup').hidden || !$('#ask').hidden;
+if (T) {
+  invoke('drop_clean').catch(() => {});
+  T.event.listen('tauri://drag-enter', ({ payload }) => {
+    if (dropBlocked() || !(payload.paths || []).length) return;
+    $('#modal').hidden = true;
+    if (!document.body.classList.contains('mode-mini')) {
+      drawer(false);
+      dropBack = { tab: document.querySelector('.tab.active')?.dataset.tab || 'home', pane: document.querySelector('#bp-tabs .chip.active')?.dataset.bp };
+      if (dropBack.tab !== 'files') document.querySelector('.tab[data-tab="files"]').click();
+      if (dropBack.tab !== 'files' || dropBack.pane !== 'mine') buildPane('mine');
+    }
+    dropMark(dropAt(payload.position));
+  });
+  T.event.listen('tauri://drag-over', ({ payload }) => { if (dropOver) dropMark(dropAt(payload.position)); });
+  T.event.listen('tauri://drag-leave', () => { if (!dropOver) return; toastHide('drop'); dropEnd(true); });
+  T.event.listen('tauri://drag-drop', ({ payload }) => {
+    if (dropBlocked()) { toast('drop', 'info', 'Сейчас файл не принять', 'Дождитесь конца установки или закройте открытое окно лаунчера.'); return; }
+    const li = dropAt(payload.position), l = state.settings.builds || [], id = li ? li.dataset.bRow : (l.length === 1 ? l[0] : activeBuild() || {}).id;
+    toastHide('drop'); dropEnd(false);
+    dropFiles(payload.paths || [], id, !!li || l.length === 1);
+  });
+}

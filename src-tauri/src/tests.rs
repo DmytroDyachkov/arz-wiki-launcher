@@ -820,3 +820,273 @@ fn game_cfg_patch() {
     assert!(d.join("GTA San Andreas User Files/arizona.set.arzwiki.bak").exists());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// ---------- файл, брошенный на сборку ----------
+/// Раскладка по именам: «откуда → куда» и открытые вопросы.
+fn lay(names: &[&str], ans: &[(&str, &str)]) -> (Vec<String>, crate::drop::Layout) {
+    let n: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+    let a = ans.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let l = crate::drop::layout(&n, "My Mod.zip", "", &a).unwrap();
+    let mut d: Vec<String> = l.files.iter().map(|f| f.1.clone()).collect();
+    d.sort();
+    (d, l)
+}
+
+#[test]
+fn drop_layouts() {
+    let no_ask = |names: &[&str], want: &[&str]| {
+        let (d, l) = lay(names, &[]);
+        assert_eq!(d, want, "{names:?}");
+        assert!(l.choices.is_empty(), "лишний вопрос: {names:?} {:?}", l.choices);
+    };
+    // одиночные файлы
+    no_ask(&["a.lua"], &["moonloader/a.lua"]);
+    no_ask(&["a.LUAC"], &["moonloader/a.LUAC"]);
+    no_ask(&["a.cs"], &["cleo/a.cs"]);
+    no_ask(&["a.cleo"], &["cleo/a.cleo"]);
+    no_ask(&["a.ASI"], &["a.ASI"]);
+    no_ask(&["a.sf"], &["SAMPFUNCS/a.sf"]);
+    // архивы сайта: скрипт и сборщик arz-wiki, это не два варианта
+    no_ask(&["SletTmer.lua", "importantjua.luac"], &["moonloader/SletTmer.lua", "moonloader/importantjua.luac"]);
+    no_ask(&["keyboard.lua", "config/keyboards.json", "importantjua.luac"], &["moonloader/config/keyboards.json", "moonloader/importantjua.luac", "moonloader/keyboard.lua"]);
+    no_ask(&["AnimationMenu.lua", "resource/AnimationMenu/animations.csv", "lib/anim_piemenu.lua"], &["moonloader/AnimationMenu.lua", "moonloader/lib/anim_piemenu.lua", "moonloader/resource/AnimationMenu/animations.csv"]);
+    no_ask(&["bullethole.asi", "bullethole.ini", "bullethole.png", "bullethole_weapon.json", "readme.txt", "screen.png", "moonloader/importantjua.luac"],
+        &["bullethole.asi", "bullethole.ini", "bullethole.png", "bullethole_weapon.json", "moonloader/importantjua.luac"]);
+    no_ask(&["cleo/SpinnerFist/1.png", "cleo/SpinnerFist.cs", "ВХуд.png"], &["cleo/SpinnerFist.cs", "cleo/SpinnerFist/1.png"]);
+    no_ask(&["AutoComplete.sf", "[AC]Commands.ini"], &["SAMPFUNCS/AutoComplete.sf", "SAMPFUNCS/[AC]Commands.ini"]);
+    no_ask(&["sampfuncs/m.sf", "SAMPFUNCS/p.png"], &["SAMPFUNCS/m.sf", "SAMPFUNCS/p.png"]);
+    no_ask(&["OrcOutFit.asi", "OrcOutFit/Objects/a.dff"], &["OrcOutFit.asi", "OrcOutFit/Objects/a.dff"]);
+    no_ask(&["PhoneAppsSystem.lua", "PhoneApps/app_store.lua", "images/a.webp"], &["moonloader/PhoneApps/app_store.lua", "moonloader/PhoneAppsSystem.lua", "moonloader/images/a.webp"]);
+    no_ask(&["CLEO/hudhook.cs", "hqhud/weapons/ak47.png"], &["cleo/hudhook.cs", "hqhud/weapons/ak47.png"]);
+    no_ask(&["cleo/Danger.cs", "models/txd/DANGER.txd"], &["cleo/Danger.cs", "models/txd/DANGER.txd"]);
+    // обёртки снимаем, структуру внутри сохраняем, обратные косые понимаем
+    no_ask(&["Taxord/taxord.lua", "Taxord/Readme.txt"], &["moonloader/taxord.lua"]);
+    no_ask(&["Manual siren/cleo/a.cs", "Manual siren/cleo/a.ini"], &["cleo/a.cs", "cleo/a.ini"]);
+    no_ask(&["FixV7/#Fix.asi", "FixV7/cleo/r.cs", "FixV7/moonloader/fourslua.luac", "как поставить.txt"], &["#Fix.asi", "cleo/r.cs", "moonloader/fourslua.luac"]);
+    no_ask(&["MoonLoader\\lib\\x.lua", "moonloader\\y.lua"], &["moonloader/lib/x.lua", "moonloader/y.lua"]);
+    no_ask(&["S.lua", "moonloader/S.lua"], &["moonloader/S.lua"]);
+    no_ask(&["a/b/moonloader/z.lua", "a/b/docs/x.md"], &["moonloader/z.lua"]);
+}
+
+#[test]
+fn drop_asks_when_unclear() {
+    // папки-варианты
+    let n = ["Версия 1/autoquit.lua", "Версия 2/autoquit v2.lua", "importantjua.luac"];
+    let (d, l) = lay(&n, &[]);
+    assert_eq!((l.choices.len(), l.choices[0].answered, l.choices[0].options.len()), (1, false, 2));
+    assert_eq!(d, ["moonloader/autoquit.lua", "moonloader/importantjua.luac"]);
+    let id = l.choices[0].id.clone();
+    let (d, l) = lay(&n, &[(&id, "Версия 2")]);
+    assert!(l.choices[0].answered && d == ["moonloader/autoquit v2.lua", "moonloader/importantjua.luac"], "{d:?}");
+    // похожие файлы рядом
+    let (d, l) = lay(&["chathider R1.lua", "chathider R3.lua"], &[]);
+    assert!(l.choices.len() == 1 && d == ["moonloader/chathider R1.lua"], "{d:?}");
+    let id = l.choices[0].id.clone();
+    assert_eq!(lay(&["chathider R1.lua", "chathider R3.lua"], &[(&id, "*")]).0.len(), 2);
+    assert_eq!(lay(&["cleo/FPSUnlock.cs", "cleo/FPSUnlock_03DL.cs"], &[]).1.choices.len(), 1);
+    assert_eq!(lay(&["exitTime.asi", "exitTime.sf", "exitTime.cleo"], &[]).0, ["exitTime.asi"]);
+    // разные скрипты одного набора вопросов не вызывают
+    let (d, l) = lay(&["FermaHelp.lua", "MinedHelper.lua"], &[]);
+    assert!(l.choices.is_empty() && d.len() == 2);
+    // непонятные файлы
+    let (d, l) = lay(&["ped.ifp"], &[]);
+    assert!(l.choices[0].pick == "modloader" && !l.choices[0].answered && d == ["modloader/My Mod/ped.ifp"], "{d:?}");
+    let (d, l) = lay(&["d3d9.dll", "ReShade.ini"], &[]);
+    assert!(d.is_empty() && l.choices[0].pick.is_empty(), "без ответа ничего не ставим");
+    let id = l.choices[0].id.clone();
+    assert_eq!(lay(&["d3d9.dll", "ReShade.ini"], &[(&id, "root")]).0, ["ReShade.ini", "d3d9.dll"]);
+    let (d, l) = lay(&["modloader/Taser/a.dff", "Звук выстрела (по желанию)/s.wav"], &[]);
+    assert!(l.choices.len() == 1 && l.choices[0].pick == "no" && d == ["modloader/Taser/a.dff"]);
+}
+
+#[test]
+fn drop_path_safety() {
+    use crate::drop::{clean, layout};
+    for bad in ["../a.lua", "moonloader/../../a.lua", "..\\a.lua", "/etc/a.lua", "\\\\srv\\a.lua", "C:\\Windows\\a.lua", "a/.. /b.lua", "x.lua:stream"] {
+        assert!(clean(bad).is_err(), "{bad}");
+        assert!(layout(&["ok.lua".into(), bad.into()], "p", "", &Default::default()).is_err(), "{bad}");
+    }
+    for skip in ["con.lua", "moonloader/NUL", "com1.asi", "a?.lua", "x<y.lua", "a\u{1}.lua", ". ."] {
+        assert_eq!(clean(skip), Ok(None), "{skip}");
+    }
+    assert_eq!(clean("./gta_sa.exe. ").unwrap().unwrap(), "gta_sa.exe");
+    let (d, l) = lay(&["mod.asi", "gta_sa.exe", "gta_sa.exe.", "samp.dll", "core.asi", "setup.exe", "run.bat", "x/fix.reg", "moonloader/evil.exe"], &[]);
+    assert_eq!(d, ["mod.asi"]);
+    assert_eq!(l.notes.len(), 8, "про каждый пропущенный файл сказано");
+}
+
+fn zip_of(path: &std::path::Path, files: &[(&str, &str)]) {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (n, d) in files {
+        z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(d.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+}
+
+fn script(name: &str, ver: &str) -> String {
+    format!("script_name('{name}')\nscript_version('{ver}')\n")
+}
+
+#[test]
+fn drop_install_replace_rollback() {
+    use crate::{care, drop};
+    let d = fresh("arz-drop");
+    let (g, tmp) = (d.join("game"), d.join("tmp"));
+    std::fs::create_dir_all(g.join("moonloader/config")).unwrap();
+    let w = |p: &str, s: &str| std::fs::write(g.join(p), s).unwrap();
+    let r = |p: &str| std::fs::read_to_string(g.join(p)).unwrap_or_default();
+    w("gta_sa.exe", "game");
+    w("moonloader/helper.lua.off", &script("Helper", "1.2"));
+    w("moonloader/helper.luac", "old bytecode");
+    w("moonloader/Binder v1.lua", &script("Binder", "1.0"));
+    w("moonloader/config/helper.ini", "my settings");
+    w("moonloader/importantjua.luac.off", "jua");
+    let none = Default::default();
+    let (mut ans, client) = (drop::Answers::new(), std::collections::HashSet::from(["bass.dll".to_string()]));
+
+    // архив с сайта: отключённая копия и .luac рядом не остаются вторым экземпляром, настройки целы
+    let a = d.join("helper.zip");
+    zip_of(&a, &[("helper.lua", &script("Helper", "1.3")), ("config/helper.ini", "default"), ("lib/new.lua", "x"), ("importantjua.luac", "jua2"), ("bass.dll", "b"), ("readme.txt", "r")]);
+    let p = drop::plan(&g, &[a.clone()], &ans, &client, &tmp);
+    let row = p.packs[0].rows.iter().find(|x| x.dest == "moonloader/helper.lua").unwrap();
+    assert_eq!((row.old.as_str(), row.new.as_str(), row.state.as_str(), row.down, p.ask), ("1.2", "1.3", "replace", false, false), "{p:?}");
+    let done = drop::install(&g, &[a.clone()], &ans, &client, &tmp, 1000).unwrap();
+    assert_eq!((done.written, done.folder.as_str()), (3, "moonloader"));
+    assert!(r("moonloader/helper.lua").contains("1.3") && r("moonloader/lib/new.lua") == "x");
+    assert!(!g.join("moonloader/helper.lua.off").exists() && !g.join("moonloader/helper.luac").exists(), "второго экземпляра нет");
+    assert_eq!(r("moonloader/config/helper.ini"), "my settings");
+    assert!(g.join("moonloader/importantjua.luac.off").exists() && !g.join("moonloader/importantjua.luac").exists(), "отключённое игроком обратно не включаем");
+    assert!(g.join("moonloader/lib/bass.dll").exists() && !g.join("bass.dll").exists());
+    assert!(!g.join("readme.txt").exists() && !g.join("moonloader/readme.txt").exists());
+    // повторная установка ничего не меняет и точку отката не плодит
+    assert_eq!(drop::install(&g, &[a.clone()], &ans, &client, &tmp, 1500).unwrap().written, 0);
+    assert_eq!(care::snaps(&g).len(), 1);
+    // откат
+    care::restore(&g, "1000").unwrap();
+    assert!(r("moonloader/helper.lua.off").contains("1.2") && r("moonloader/helper.luac") == "old bytecode");
+    assert!(!g.join("moonloader/helper.lua").exists() && !g.join("moonloader/lib").exists());
+
+    // то же название в другом файле: спрашиваем, «оставить оба» работает; более старая версия тоже вопрос
+    let b = d.join("Binder v0_9.lua");
+    std::fs::write(&b, script("Binder", "0.9")).unwrap();
+    let p = drop::plan(&g, &[b.clone()], &ans, &none, &tmp);
+    assert!(p.ask && p.packs[0].rows[0].down && p.packs[0].choices.len() == 1, "{p:?}");
+    ans.insert(p.packs[0].choices[0].id.clone(), "no".into());
+    let p = drop::plan(&g, &[b.clone()], &ans, &none, &tmp);
+    assert!(!p.ask && p.packs[0].rows[0].remove.is_empty(), "{p:?}");
+    ans.clear();
+    drop::install(&g, &[b.clone()], &ans, &none, &tmp, 2000).unwrap();
+    assert!(!g.join("moonloader/Binder v1.lua").exists() && g.join("moonloader/Binder v0_9.lua").exists());
+    care::restore(&g, "2000").unwrap();
+
+    // файл клиента из списка игры не заменяем, даже если он лежит в корне рядом с плагином
+    let c = d.join("plug.zip");
+    zip_of(&c, &[("plug.asi", "p"), ("bass.dll", "evil")]);
+    w("bass.dll", "game bass");
+    w("plug.asi.arzoff", "old");
+    let done = drop::install(&g, &[c, b], &ans, &client, &tmp, 3000).unwrap();
+    assert!(r("bass.dll") == "game bass" && r("plug.asi") == "p" && !g.join("plug.asi.arzoff").exists() && done.folder.is_empty());
+    assert_eq!(care::snaps(&g).len(), 1, "несколько файлов сразу — одна точка отката");
+    care::restore(&g, "3000").unwrap();
+    assert_eq!(r("plug.asi.arzoff"), "old");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn drop_locked_file_undo() {
+    use crate::{care, drop};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = fresh("arz-drop-lock");
+    let g = d.join("game");
+    std::fs::create_dir_all(g.join("moonloader")).unwrap();
+    std::fs::write(g.join("moonloader/a.lua"), "old a").unwrap();
+    std::fs::write(g.join("moonloader/b.lua"), "old b").unwrap();
+    let z = d.join("m.zip");
+    zip_of(&z, &[("moonloader/a.lua", "new a"), ("moonloader/b.lua", "new b"), ("moonloader/lib/c.lua", "c")]);
+    // файл открыт другой программой и закрыт для всех остальных
+    let hold = std::fs::OpenOptions::new().read(true).share_mode(1).open(g.join("moonloader/b.lua")).unwrap();
+    let e = drop::install(&g, &[z], &Default::default(), &Default::default(), &d.join("t"), 5).unwrap_err();
+    assert!(e.contains("moonloader/b.lua") && e.contains("запущена игра") && e.contains("как была"), "{e}");
+    std::mem::drop(hold);
+    assert_eq!(std::fs::read_to_string(g.join("moonloader/a.lua")).unwrap(), "old a");
+    assert_eq!(std::fs::read_to_string(g.join("moonloader/b.lua")).unwrap(), "old b");
+    assert!(!g.join("moonloader/lib").exists() && care::snaps(&g).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn drop_bad_inputs() {
+    use crate::drop;
+    let d = fresh("arz-drop-bad");
+    let g = d.join("game");
+    std::fs::create_dir_all(g.join("moonloader")).unwrap();
+    std::fs::write(g.join("gta_sa.exe"), "g").unwrap();
+    let put = |n: &str, b: &[u8]| { let p = d.join(n); std::fs::write(&p, b).unwrap(); p };
+    let err = |p: PathBuf| { let r = drop::plan(&g, &[p], &Default::default(), &Default::default(), &d.join("t")); r.packs[0].error.clone() };
+    assert!(err(put("x.zip", b"not a zip")).contains("повреждён"));
+    assert!(err(put("x.rar", b"Rar!\x1a\x07\x01\x00garbage")).contains("Распакуйте"));
+    assert!(err(put("setup.exe", b"MZ")).contains("программа"));
+    assert!(err(put("noext", b"1")).contains("не умеет"));
+    assert!(err(put("photo.png", b"1")).contains("Не нашёл"));
+    assert!(err(g.clone()).contains("папка с игрой"));
+    let evil = d.join("evil.zip");
+    zip_of(&evil, &[("a.lua", "a"), ("../../evil.lua", "e")]);
+    assert!(err(evil.clone()).contains("опасный путь"));
+    assert!(drop::install(&g, &[evil], &Default::default(), &Default::default(), &d.join("t"), 1).is_err() && !d.join("evil.lua").exists());
+    // распакованная папка тоже годится
+    std::fs::create_dir_all(d.join("Mod/lib")).unwrap();
+    std::fs::write(d.join("Mod/m.lua"), "m").unwrap();
+    std::fs::write(d.join("Mod/lib/l.lua"), "l").unwrap();
+    drop::install(&g, &[d.join("Mod")], &Default::default(), &Default::default(), &d.join("t"), 2).unwrap();
+    assert!(g.join("moonloader/lib/l.lua").exists() && g.join("moonloader/m.lua").exists());
+    // хвосты скачивания в имени одиночного файла
+    let one = put("Rent Helper_1738499773_id_84141 (1).lua", b"r");
+    drop::install(&g, &[one], &Default::default(), &Default::default(), &d.join("t"), 3).unwrap();
+    assert!(g.join("moonloader/Rent Helper.lua").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Настоящие архивы сайта: ARZ_DROP_DIR — папка с ними. Печатает раскладку и ставит каждый в пустую поддельную игру.
+#[test]
+#[ignore]
+fn drop_real_archives() {
+    use crate::drop;
+    fn files(d: &std::path::Path, v: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.path().is_dir() { files(&e.path(), v) } else { v.push(e.path()) }
+        }
+    }
+    let mut v = vec![];
+    files(std::path::Path::new(&std::env::var("ARZ_DROP_DIR").unwrap()), &mut v);
+    v.sort();
+    for f in v {
+        let d = fresh("arz-drop-real");
+        std::fs::create_dir_all(d.join("game/moonloader")).unwrap();
+        let p = drop::plan(&d.join("game"), &[f.clone()], &Default::default(), &Default::default(), &d.join("t"));
+        let k = &p.packs[0];
+        println!("## {} {}", k.name, k.error);
+        for r in k.rows.iter().take(9) { println!("   {} {} [{} {}]", r.state, r.dest, r.name, r.new) }
+        for c in &k.choices { println!("   ? {} => {} {:?}", c.title, c.pick, c.options.iter().map(|o| &o.id).collect::<Vec<_>>()) }
+        for n in k.notes.iter().take(5) { println!("   - {}: {}", n.file, n.why) }
+        if k.error.is_empty() && k.choices.iter().all(|c| !c.pick.is_empty()) {
+            match drop::install(&d.join("game"), &[f], &Default::default(), &Default::default(), &d.join("t"), 1) { Ok(x) => println!("   = поставлено {}", x.written), Err(e) => println!("   = {e}") }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Оглавления всех архивов каталога: ARZ_DROP_LIST — json [[имя, [файлы]]]. Печатает строку на архив.
+#[test]
+#[ignore]
+fn drop_whole_catalog() {
+    let v: Vec<(String, Vec<String>)> = serde_json::from_slice(&std::fs::read(std::env::var("ARZ_DROP_LIST").unwrap()).unwrap()).unwrap();
+    for (n, f) in v {
+        match crate::drop::layout(&f, &n, "", &Default::default()) {
+            Ok(l) => println!("{n}\t{}\t{}\t{}", l.files.iter().filter(|x| !x.2).map(|x| x.1.clone()).take(6).collect::<Vec<_>>().join(" ; "),
+                l.choices.iter().map(|c| format!("{}={}", c.title, c.pick)).collect::<Vec<_>>().join(" ; "), l.notes.iter().take(4).map(|x| format!("{} ({})", x.file, x.why)).collect::<Vec<_>>().join(" ; ")),
+            Err(e) => println!("{n}\tОШИБКА {e}\t\t"),
+        }
+    }
+}

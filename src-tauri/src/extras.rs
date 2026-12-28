@@ -197,7 +197,7 @@ pub fn plan_zip(names: &[String]) -> Result<Vec<(usize, String)>, String> {
 }
 
 /// «MMT (1).lua» → «MMT.lua»: браузер дописывает номер, если файл с таким именем уже скачан.
-fn strip_copy_no(name: &str) -> String {
+pub fn strip_copy_no(name: &str) -> String {
     if let Some((stem, ext)) = name.rsplit_once('.') {
         if let Some((base, n)) = stem.rsplit_once(" (") {
             if n.strip_suffix(')').map(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())).unwrap_or(false) {

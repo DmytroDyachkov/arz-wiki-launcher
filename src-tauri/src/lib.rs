@@ -1,5 +1,6 @@
 mod care;
 mod credentials;
+mod drop;
 mod extras;
 mod install;
 mod launch;
@@ -302,13 +303,14 @@ async fn build_copy(app: AppHandle, st: State<'_, SettingsState>, cs: State<'_, 
     Ok(s)
 }
 
-/// Открывает в проводнике папку moonloader сборки (если её нет — папку игры).
+/// Открывает в проводнике папку moonloader сборки (если её нет — папку игры). sub — другая папка: cleo, SAMPFUNCS, modloader, "" — корень.
 #[tauri::command]
-fn build_open_dir(app: AppHandle, st: State<SettingsState>, id: String) -> Result<bool, String> {
+fn build_open_dir(app: AppHandle, st: State<SettingsState>, id: String, sub: Option<String>) -> Result<bool, String> {
     use tauri_plugin_opener::OpenerExt;
     let s = cur(&st);
     let dir = Path::new(s.builds.iter().find(|b| b.id == id).ok_or("Сборка не найдена")?.dir.trim()).to_path_buf();
-    let ml = dir.join("moonloader");
+    let sub = sub.filter(|x| ["", "cleo", "SAMPFUNCS", "modloader"].contains(&x.as_str())).unwrap_or_else(|| "moonloader".into());
+    let ml = if sub.is_empty() { dir.clone() } else { dir.join(sub) };
     let (p, found) = if ml.is_dir() { (ml, true) } else { (dir, false) };
     app.opener().open_path(p.to_string_lossy().to_string(), None::<&str>).map_err(|e| e.to_string())?;
     Ok(found)
@@ -387,6 +389,50 @@ fn script_install(st: State<SettingsState>, dir: String, file: String, path: Str
         return Err("Сначала закройте игру: пока она запущена, скрипты менять нельзя.".into());
     }
     extras::install_script(&work_dir(&cur(&st), &Some(dir))?, &file, Path::new(&path), &new_id())
+}
+
+// ---------- файл или архив, брошенный на сборку ----------
+/// Файлы клиента, которые нельзя заменить архивом: корень игры и всё, что Аризона проверяет при каждом входе.
+fn client_files(cache: &ManifestCache) -> std::collections::HashSet<String> {
+    let mut set = official_root(cache);
+    if let Some((_, _, list)) = cache.0.lock().unwrap().as_ref() {
+        set.extend(list.iter().filter(|e| e.kind == updater::Kind::Check).map(|e| e.path.to_lowercase()));
+    }
+    set
+}
+
+fn drop_cache(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_cache_dir().map_err(|e| e.to_string())?.join("drop"))
+}
+
+/// Что внутри брошенных файлов и куда они лягут. Ничего не меняет.
+#[tauri::command]
+async fn drop_plan(app: AppHandle, st: State<'_, SettingsState>, cache: State<'_, ManifestCache>, id: String, paths: Vec<String>, answers: drop::Answers) -> Result<drop::Plan, String> {
+    let (dir, client, tmp) = (build_dir(&st, &id)?, client_files(&cache), drop_cache(&app)?);
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+    tokio::task::spawn_blocking(move || drop::plan(&dir, &paths, &answers, &client, &tmp)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn drop_install(app: AppHandle, st: State<'_, SettingsState>, cache: State<'_, ManifestCache>, cs: State<'_, CopyState>, id: String, paths: Vec<String>, answers: drop::Answers) -> Result<drop::Done, String> {
+    use std::sync::atomic::Ordering;
+    game_closed("скрипты и моды менять нельзя.")?;
+    let (dir, client, tmp) = (build_dir(&st, &id)?, client_files(&cache), drop_cache(&app)?);
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+    if cs.busy.swap(true, Ordering::SeqCst) {
+        return Err("Дождитесь конца другой установки или копирования сборки".into());
+    }
+    let r = tokio::task::spawn_blocking(move || drop::install(&dir, &paths, &answers, &client, &tmp, sessions::now_ms())).await;
+    cs.busy.store(false, Ordering::SeqCst);
+    r.map_err(|e| e.to_string())?
+}
+
+/// Убирает временные файлы распакованных rar и 7z.
+#[tauri::command]
+fn drop_clean(app: AppHandle) {
+    if let Ok(d) = drop_cache(&app) {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 #[tauri::command]
@@ -1459,6 +1505,9 @@ pub fn run() {
             script_downloads,
             script_package,
             script_install,
+            drop_plan,
+            drop_install,
+            drop_clean,
             get_tools,
             diagnose,
             get_shots,

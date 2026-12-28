@@ -84,15 +84,30 @@ impl SnapWriter {
         Ok(())
     }
 
-    /// Записывает описание точки. Зовём и после ошибки установки: по точке можно вернуть сборку как была.
-    pub fn finish(self) -> Result<bool, String> {
+    fn save(&self) -> Result<bool, String> {
         if self.info.replaced.is_empty() && self.info.added.is_empty() {
             return Ok(false);
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         std::fs::write(self.dir.join("info.json"), serde_json::to_vec(&self.info).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        prune(&self.game);
         Ok(true)
+    }
+
+    /// Записывает описание точки. Зовём и после ошибки установки: по точке можно вернуть сборку как была.
+    pub fn finish(self) -> Result<bool, String> {
+        let some = self.save()?;
+        if some {
+            prune(&self.game);
+        }
+        Ok(some)
+    }
+
+    /// Установка сорвалась: сразу возвращает сборку к прежнему виду. Старые точки отката остаются.
+    pub fn undo(self) -> Result<(), String> {
+        if self.save()? {
+            restore(&self.game, &self.info.time.to_string())?;
+        }
+        Ok(())
     }
 }
 
